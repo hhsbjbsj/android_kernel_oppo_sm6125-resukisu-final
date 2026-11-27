@@ -93,6 +93,45 @@ if root.exists():
         preinit_status = 'disabled_missing_legacy_exec_hooks'
         print('preinit: disabled runner build and PREINIT capability via upstream stubs', flush=True)
 
+    sepolicy_path = ksu_dir / 'selinux' / 'sepolicy.c'
+    if sepolicy_path.is_file():
+        sp_text = sepolicy_path.read_text()
+        sp_orig = sp_text
+        sp_replacements = [
+            (
+                '#ifdef CONFIG_KSU_SUSFS\n'
+                'extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);\n'
+                'extern int susfs_add_sus_type(const char *secctx, u32 type_value);\n'
+                '#endif // #ifdef CONFIG_KSU_SUSFS',
+                '#if defined(CONFIG_KSU_SUSFS) && defined(KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE)\n'
+                'extern int susfs_add_sus_avd_allowed_by_type(u32 s_type, u32 t_type, u32 c_type, u32 orig_avd_allowed);\n'
+                'extern int susfs_add_sus_type(const char *secctx, u32 type_value);\n'
+                '#endif // #if defined(CONFIG_KSU_SUSFS) && defined(KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE)',
+            ),
+            (
+                '#ifdef CONFIG_KSU_SUSFS\n'
+                '        susfs_add_sus_avd_allowed_by_type(src->value, tgt->value, cls->value, node->datum.u.data);\n'
+                '#endif // #ifdef CONFIG_KSU_SUSFS',
+                '#if defined(CONFIG_KSU_SUSFS) && defined(KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE)\n'
+                '        susfs_add_sus_avd_allowed_by_type(src->value, tgt->value, cls->value, node->datum.u.data);\n'
+                '#endif // #if defined(CONFIG_KSU_SUSFS) && defined(KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE)',
+            ),
+            (
+                '#ifdef CONFIG_KSU_SUSFS\n'
+                '    susfs_add_sus_type(type_name, type->value);\n'
+                '#endif // #ifdef CONFIG_KSU_SUSFS',
+                '#if defined(CONFIG_KSU_SUSFS) && defined(KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE)\n'
+                '    susfs_add_sus_type(type_name, type->value);\n'
+                '#endif // #if defined(CONFIG_KSU_SUSFS) && defined(KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE)',
+            ),
+        ]
+        for old_sp, new_sp in sp_replacements:
+            if old_sp in sp_text:
+                sp_text = sp_text.replace(old_sp, new_sp, 1)
+        if sp_text != sp_orig:
+            sepolicy_path.write_text(sp_text)
+            print('sepolicy.c: gated SUSFS selinux_hide hooks behind KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE', flush=True)
+
     ms_path = root / 'kernel' / 'manager' / 'manager_sign.h'
     if not ms_path.exists():
         ms_path = root / 'manager' / 'manager_sign.h'
@@ -166,8 +205,8 @@ grep -Fq 'ksu_handle_stat' fs/stat.c
   grep -Eq '#if(n?def[[:space:]]+| defined\()CONFIG_KSU' kernel/reboot.c
 
 if [[ -n "${OUT_DIR:-}" && -f "$OUT_DIR/.config" && -x scripts/config ]]; then
-  echo '===== Keep CONFIG_KSU=y CONFIG_KSU_SUSFS=y ====='
-  ./scripts/config --file "$OUT_DIR/.config" -e KSU -e KSU_SUSFS || true
+  echo '===== Keep CONFIG_KSU=y CONFIG_KSU_SUSFS=y CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y ====='
+  ./scripts/config --file "$OUT_DIR/.config" -e KSU -e KSU_SUSFS -e KSU_SUSFS_PRIORITY_UID_FILTER || true
   grep -q '^CONFIG_KSU=y$' "$OUT_DIR/.config"
   grep -q '^CONFIG_KSU_SUSFS=y$' "$OUT_DIR/.config"
 fi

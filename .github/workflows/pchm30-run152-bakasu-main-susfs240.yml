@@ -24,9 +24,9 @@ env:
   A16_FIRST: c2c621b5448adc69e105b1519b93dd637a581da5
   A16_LAST: c74436291044381d4365d91afa0c8f4a574b22b4
   ROOT_SNAPSHOT: b667ba359bf7da11b43c5d6403788d21c19facd7
-  RESUKISU_COMMIT: 548d1dda060ca198823d8808804d01f5209ef4a9
+  RESUKISU_COMMIT: cac1e79355ef451539f5c5ba9dc2bda1c64069de
   RUN152_WORKFLOW_REF: f3b4ee6a48a03a67ece3b6699d3e07b4f278dca8
-  SUSFS_240_UPSTREAM: 5436438b5cc77f146e04f71070da153dabe17a9d
+  SUSFS_240_UPSTREAM: 784ac9e6fd49bb02499b5b60c57ccc9d0c680204
   # Legacy variable names are retained by the nested step runners, but all
   # workflow inputs are immutable commit IDs rather than moving branches.
   ROOT_SUCCESS_BRANCH: 8c5504ca40cf4d2eea2ee03900afb59f3597a4c6
@@ -256,12 +256,19 @@ jobs:
           grep -Fxq 'flag_storage=inode_i_state' "$GITHUB_WORKSPACE/run25-susfs230-proof.txt"
           grep -Fxq 'susfs_overlay=skipped' "$GITHUB_WORKSPACE/run25-susfs230-proof.txt"
           grep -Fq 'CMD_SUSFS_SET_PRIORITY_UID_FILTER' include/linux/susfs_def.h
+          grep -Fq 'CMD_SUSFS_SET_SUS_PATH_UID_FILTER' include/linux/susfs_def.h
           grep -Fq 'susfs_set_priority_uid_filter' include/linux/susfs.h
+          grep -Fq 'susfs_set_sus_path_uid_filter' include/linux/susfs.h
+          grep -Fq 'susfs_parse_sus_path_app_strings' include/linux/susfs.h
           grep -Fq 'susfs_is_priority_uid_filtered' fs/susfs.c
+          grep -Fq 'susfs_is_uid_allowed_for_sus_path' fs/susfs.c
           grep -Fq 'susfs_is_priority_uid_filtered' kernel/sys.c
           grep -Fq 'susfs_is_priority_uid_filtered' block/ioprio.c
           grep -E '[[:space:]]susfs_set_priority_uid_filter$' "$GITHUB_WORKSPACE/run16-vmlinux-nm-all.txt" || nm "$VMLINUX" | grep -E '[[:space:]]susfs_set_priority_uid_filter$'
           grep -E '[[:space:]]susfs_is_priority_uid_filtered$' "$GITHUB_WORKSPACE/run16-vmlinux-nm-all.txt" || nm "$VMLINUX" | grep -E '[[:space:]]susfs_is_priority_uid_filtered$'
+          grep -E '[[:space:]]susfs_set_sus_path_uid_filter$' "$GITHUB_WORKSPACE/run16-vmlinux-nm-all.txt" || nm "$VMLINUX" | grep -E '[[:space:]]susfs_set_sus_path_uid_filter$'
+          grep -E '[[:space:]]susfs_parse_sus_path_app_strings$' "$GITHUB_WORKSPACE/run16-vmlinux-nm-all.txt" || nm "$VMLINUX" | grep -E '[[:space:]]susfs_parse_sus_path_app_strings$'
+          grep -E '[[:space:]]susfs_is_uid_allowed_for_sus_path$' "$GITHUB_WORKSPACE/run16-vmlinux-nm-all.txt" || nm "$VMLINUX" | grep -E '[[:space:]]susfs_is_uid_allowed_for_sus_path$'
           grep -Fxq 'kpm=disabled' "$GITHUB_WORKSPACE/run26-disable-kpm-proof.txt"
           test "$(git -C KernelSU rev-parse HEAD)" = "$RESUKISU_COMMIT"
           grep -Fq '#define SUSFS_VERSION "v2.4.0-pchm30"' include/linux/susfs.h
@@ -277,6 +284,7 @@ jobs:
           grep -Fq 'hooks=4.14_user_path_at+filename_user' "$GITHUB_WORKSPACE/run25-susfs230-proof.txt"
           grep -q '^CONFIG_KSU=y$' "$CONFIG"
           grep -q '^CONFIG_KSU_SUSFS=y$' "$CONFIG"
+          grep -q '^CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y$' "$CONFIG"
           test -s "$GITHUB_WORKSPACE/run29-manager-handshake-proof.txt"
           grep -Fq 'hook_guard=CONFIG_KSU' "$GITHUB_WORKSPACE/run29-manager-handshake-proof.txt"
           grep -Fq 'custom_manager_size=0x039a' "$GITHUB_WORKSPACE/run29-manager-handshake-proof.txt"
@@ -382,7 +390,7 @@ jobs:
               "bakasu_commit": os.environ.get("RESUKISU_COMMIT", "auto"),
               "susfs_version": "v2.4.0-pchm30",
               "susfs_upstream_commit": os.environ["SUSFS_240_UPSTREAM"],
-              "susfs_port_scope": ["priority UID package lookup", "open redirect retry lifetime", "mount lookup fast path"],
+              "susfs_port_scope": ["priority UID package lookup", "sus_path UID filter", "open redirect retry lifetime", "mount lookup fast path"],
               "runtime_fixes": ["nullable RCU bitmap retirement", "fresh file for redirect retry", "fsnotify mark ownership", "freezer child inheritance"],
               "preinit_status": "disabled_missing_legacy_exec_hooks",
               "fd_cloexec_policy": "upstream_preserved",

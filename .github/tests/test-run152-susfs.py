@@ -50,14 +50,21 @@ class LifetimeTests(unittest.TestCase):
     def test_both_bitmap_publishers_accept_initial_null(self):
         header = (KERNEL_DIR / "include/linux/rcupdate.h").read_text()
         blocks = []
-        for name in ("void susfs_set_priority_uid_filter(",
-                     "static int susfs_priority_app_strings_worker("):
+        publishers = (
+            ("void susfs_set_priority_uid_filter(", "struct susfs_priority_uid_filter_bitmap"),
+            ("static int susfs_priority_app_strings_worker(", "struct susfs_priority_uid_filter_bitmap"),
+            ("void susfs_set_sus_path_uid_filter(", "struct susfs_sus_path_uid_filter_bitmap"),
+            ("static int susfs_sus_path_app_strings_worker(", "struct susfs_sus_path_uid_filter_bitmap"),
+        )
+        for name, struct_type in publishers:
             body = function(self.susfs, name)
             guarded = re.findall(r"\tif \(old_bitmap\)\n\t\tkfree_rcu\(old_bitmap, rcu\);", body)
             self.assertEqual(len(guarded), 1, name)
-            blocks.append(guarded[0])
-        structure = re.search(r"struct susfs_priority_uid_filter_bitmap \{.*?\n\};",
-                              self.susfs, re.S).group()
+            blocks.append((struct_type, guarded[0]))
+        prio_struct = re.search(r"struct susfs_priority_uid_filter_bitmap \{.*?\n\};",
+                                self.susfs, re.S).group()
+        path_struct = re.search(r"struct susfs_sus_path_uid_filter_bitmap \{.*?\n\};",
+                                self.susfs, re.S).group()
         source = r'''
 #include <stddef.h>
 #include <assert.h>
@@ -65,6 +72,7 @@ class LifetimeTests(unittest.TestCase):
 typedef void (*rcu_callback_t)(void *);
 struct rcu_head { struct rcu_head *next; rcu_callback_t func; };
 #define SUSFS_PRIORITY_UID_FILTER_BITMAP_LEN 157
+#define SUSFS_UID_FILTER_BITMAP_LEN 157
 #define BUILD_BUG_ON(x) _Static_assert(!(x), "bad RCU offset")
 static int queued;
 static void kfree_call_rcu(struct rcu_head *head, rcu_callback_t func)
@@ -77,17 +85,18 @@ static void kfree_call_rcu(struct rcu_head *head, rcu_callback_t func)
 '''
         source += "\n".join(macro(header, n) for n in
                             ("__is_kfree_rcu_offset", "__kfree_rcu", "kfree_rcu"))
-        source += "\n" + structure + "\n"
-        for number, block in enumerate(blocks):
-            source += f"static void publish{number}(struct susfs_priority_uid_filter_bitmap *old_bitmap) {{\n{block}\n}}\n"
+        source += "\n" + prio_struct + "\n" + path_struct + "\n"
+        for number, (struct_type, block) in enumerate(blocks):
+            source += f"static void publish{number}({struct_type} *old_bitmap) {{\n{block}\n}}\n"
         source += r'''
 int main(void)
 {
-    struct susfs_priority_uid_filter_bitmap old = {0};
-    publish0(NULL); publish1(NULL);
+    struct susfs_priority_uid_filter_bitmap old_prio = {0};
+    struct susfs_sus_path_uid_filter_bitmap old_path = {0};
+    publish0(NULL); publish1(NULL); publish2(NULL); publish3(NULL);
     assert(queued == 0);
-    publish0(&old); publish1(&old);
-    assert(queued == 2);
+    publish0(&old_prio); publish1(&old_prio); publish2(&old_path); publish3(&old_path);
+    assert(queued == 4);
     return 0;
 }
 '''

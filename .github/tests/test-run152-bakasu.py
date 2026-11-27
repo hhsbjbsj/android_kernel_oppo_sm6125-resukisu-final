@@ -121,6 +121,15 @@ class BakaSUIntegrationTests(unittest.TestCase):
         self.assertIn("{ EXPECTED_SIZE, EXPECTED_HASH }", manager)
         self.assertIn("{ EXPECTED_SIZE_CUSTOM_V1, EXPECTED_HASH_CUSTOM_V1 }", manager)
 
+    def test_sepolicy_gates_susfs_selinux_hide_hooks(self):
+        sepolicy = (self.source / "selinux/sepolicy.c").read_text()
+        if "susfs_add_sus_type" in sepolicy:
+            self.assertIn(
+                "#if defined(CONFIG_KSU_SUSFS) && defined(KSU_COMPAT_HAS_SUSFS_FEATURE_SELINUX_HIDE)",
+                sepolicy,
+            )
+            self.assertNotIn("#ifdef CONFIG_KSU_SUSFS\nextern int susfs_add_sus_avd_allowed_by_type", sepolicy)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

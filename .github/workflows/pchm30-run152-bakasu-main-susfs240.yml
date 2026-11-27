@@ -99,6 +99,7 @@ jobs:
           git show "$GITHUB_SHA:.github/scripts/run29-manager-handshake.sh" > "$GITHUB_WORKSPACE/run29-manager-handshake.sh"
           git show "$GITHUB_SHA:.github/scripts/apply-binder-419-stability.sh" > "$GITHUB_WORKSPACE/apply-binder-419-stability.sh"
           git show "$GITHUB_SHA:.github/scripts/apply-binder-los24-freeze.sh" > "$GITHUB_WORKSPACE/apply-binder-los24-freeze.sh"
+          git show "$GITHUB_SHA:.github/scripts/apply-nabu-perf-stability.sh" > "$GITHUB_WORKSPACE/apply-nabu-perf-stability.sh"
           git show "$GITHUB_SHA:.github/scripts/apply-cgroup-v2-freezer.sh" > "$GITHUB_WORKSPACE/apply-cgroup-v2-freezer.sh"
           git show "$GITHUB_SHA:.github/scripts/apply-kernel-414186.sh" > "$GITHUB_WORKSPACE/apply-kernel-414186.sh"
           git show "$GITHUB_SHA:.github/scripts/apply-kernel-414357.sh" > "$GITHUB_WORKSPACE/apply-kernel-414357.sh"
@@ -118,6 +119,7 @@ jobs:
             "$GITHUB_WORKSPACE/run29-manager-handshake.sh" \
             "$GITHUB_WORKSPACE/apply-binder-419-stability.sh" \
             "$GITHUB_WORKSPACE/apply-binder-los24-freeze.sh" \
+            "$GITHUB_WORKSPACE/apply-nabu-perf-stability.sh" \
             "$GITHUB_WORKSPACE/apply-cgroup-v2-freezer.sh" \
             "$GITHUB_WORKSPACE/apply-kernel-414186.sh" \
             "$GITHUB_WORKSPACE/apply-kernel-414357.sh"
@@ -161,6 +163,7 @@ jobs:
                  '"$GITHUB_WORKSPACE/apply-cgroup-v2-freezer.sh"\n'
                  '"$GITHUB_WORKSPACE/apply-binder-419-stability.sh"\n'
                  '"$GITHUB_WORKSPACE/apply-binder-los24-freeze.sh"\n'
+                 '"$GITHUB_WORKSPACE/apply-nabu-perf-stability.sh"\n'
                  '"$GITHUB_WORKSPACE/run28-extra-features.sh"\n'
                  '"$GITHUB_WORKSPACE/run17-btf-kprobe-scene-fix.sh"\n\n'
                  'run_step \'Instrument exact BTF rejection path\'')
@@ -212,6 +215,7 @@ jobs:
           grep -n 'apply-cgroup-v2-freezer' "$GITHUB_WORKSPACE/run17-orchestrate.sh"
           grep -n 'apply-binder-419-stability' "$GITHUB_WORKSPACE/run17-orchestrate.sh"
           grep -n 'apply-binder-los24-freeze' "$GITHUB_WORKSPACE/run17-orchestrate.sh"
+          grep -n 'apply-nabu-perf-stability' "$GITHUB_WORKSPACE/run17-orchestrate.sh"
           ! grep -n 'run18-sukisu-swap' "$GITHUB_WORKSPACE/run17-orchestrate.sh"
           ! grep -n 'run19-kpm-enable' "$GITHUB_WORKSPACE/run17-orchestrate.sh"
           export CCACHE_DIR="$HOME/.ccache"
@@ -322,6 +326,23 @@ jobs:
           grep -Fxq 'binder_freeze=applied' "$GITHUB_WORKSPACE/binder-freeze-proof.txt"
           grep -Fxq 'binder_freeze_race_fix=applied' "$GITHUB_WORKSPACE/binder-freeze-proof.txt"
           grep -Fxq 'tf_update_txn=applied' "$GITHUB_WORKSPACE/binder-freeze-proof.txt"
+          grep -Fxq 'binder_update_txn_strict_match=applied' "$GITHUB_WORKSPACE/binder-freeze-proof.txt"
+          grep -Fq 'uid_eq(t1->sender_euid, t2->sender_euid)' drivers/android/binder.c
+          test -s "$GITHUB_WORKSPACE/nabu-perf-stability-proof.txt"
+          grep -Fxq 'adreno_a6xx_ccu_flush=applied' "$GITHUB_WORKSPACE/nabu-perf-stability-proof.txt"
+          grep -Fxq 'sched_low_latency_tuning=applied' "$GITHUB_WORKSPACE/nabu-perf-stability-proof.txt"
+          grep -Fxq 'mm_reclaim_watermarks=150_24576' "$GITHUB_WORKSPACE/nabu-perf-stability-proof.txt"
+          grep -Fxq 'adreno_devfreq_60hz=3500_30000_8000' "$GITHUB_WORKSPACE/nabu-perf-stability-proof.txt"
+          grep -Fxq 'cpu_boost_drm_wake=applied' "$GITHUB_WORKSPACE/nabu-perf-stability-proof.txt"
+          grep -Fxq 'pelt_halflife=16ms' "$GITHUB_WORKSPACE/nabu-perf-stability-proof.txt"
+          grep -Fq '0x1c + i' drivers/gpu/msm/adreno_a6xx.c
+          grep -Fq 'a6xx CCU flush is not ordered with CACHE_FLUSH_TS' drivers/gpu/msm/adreno_ringbuffer.c
+          grep -Fq 'SCHED_FEAT(NEXT_BUDDY, true)' kernel/sched/features.h
+          grep -Fq 'int watermark_scale_factor = 150;' mm/page_alloc.c
+          grep -Fq 'int extra_free_kbytes = 24576;' mm/page_alloc.c
+          grep -Fq 'cpuboost_drm_notifier_cb' drivers/cpufreq/cpu-boost.c
+          grep -Fxq 'CONFIG_PELT_UTIL_HALFLIFE_16=y' "$CONFIG"
+          ! grep -Fxq 'CONFIG_PELT_UTIL_HALFLIFE_32=y' "$CONFIG"
           grep -Fq 'BINDER_FREEZE' include/uapi/linux/android/binder.h
           grep -Fq 'BINDER_GET_FROZEN_INFO' include/uapi/linux/android/binder.h
           grep -Fq 'TF_UPDATE_TXN' include/uapi/linux/android/binder.h
@@ -392,6 +413,7 @@ jobs:
               "susfs_upstream_commit": os.environ["SUSFS_240_UPSTREAM"],
               "susfs_port_scope": ["priority UID package lookup", "sus_path UID filter", "open redirect retry lifetime", "mount lookup fast path"],
               "runtime_fixes": ["nullable RCU bitmap retirement", "fresh file for redirect retry", "fsnotify mark ownership", "freezer child inheritance"],
+              "ported_from_nabu": ["binder TF_UPDATE_TXN strict match", "adreno a6xx CCU flush-before-invalidate", "PELT 16ms + low-latency CFS tuning", "cpu-boost DRM wake boost", "mm watermark_scale_factor=150 extra_free_kbytes=24576", "adreno 60Hz-balanced devfreq"],
               "preinit_status": "disabled_missing_legacy_exec_hooks",
               "fd_cloexec_policy": "upstream_preserved",
               "tcp_default_from_final_config": final_config['CONFIG_DEFAULT_TCP_CONG'].strip('"'),

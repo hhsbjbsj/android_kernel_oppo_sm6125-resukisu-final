@@ -157,6 +157,7 @@ if "BINDER_FREEZE" not in bc:
 \tif (t1->to_proc->tsk == t2->to_proc->tsk &&
 \t    t1->code == t2->code &&
 \t    t1->flags == t2->flags &&
+\t    uid_eq(t1->sender_euid, t2->sender_euid) &&
 \t    t1->buffer && t2->buffer &&
 \t    t1->buffer->target_node == t2->buffer->target_node)
 \t\treturn true;
@@ -558,6 +559,7 @@ static int binder_ioctl_get_freezer_info(
 proof_lines.append("binder_freeze=applied")
 proof_lines.append("binder_freeze_race_fix=applied")
 proof_lines.append("tf_update_txn=applied")
+proof_lines.append("binder_update_txn_strict_match=applied")
 proof_lines.append("binder_get_frozen_info=applied")
 proof_lines.append("oneway_spam_detection=applied")
 

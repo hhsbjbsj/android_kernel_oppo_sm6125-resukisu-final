@@ -194,7 +194,16 @@ replace_once(
     "\t}\n",
     guard="sched_setscheduler_nocheck(worker->task",
 )
+replace_once(
+    "fs/erofs/zdata.c",
+    "\tif (!in_task() || in_serving_softirq() || irqs_disabled() ||\n"
+    "\t    rcu_read_lock_any_held()) {\n",
+    "\tif (!in_task() || in_serving_softirq() || irqs_disabled() ||\n"
+    "\t    !preemptible()) {\n",
+    guard="!preemptible()) {",
+)
 proof.append("zdata_c_sched_compat=applied")
+proof.append("zdata_c_rcu_compat=applied")
 
 Path(os.environ["NABU_EROFS_PROOF"]).write_text("\n".join(proof) + "\n", encoding="utf-8")
 print("[PASS] EROFS + LZ4 source staging and 4.14.180 compatibility shims complete", flush=True)

@@ -101,6 +101,7 @@ jobs:
           git show "$GITHUB_SHA:.github/scripts/apply-binder-los24-freeze.sh" > "$GITHUB_WORKSPACE/apply-binder-los24-freeze.sh"
           git show "$GITHUB_SHA:.github/scripts/apply-nabu-perf-stability.sh" > "$GITHUB_WORKSPACE/apply-nabu-perf-stability.sh"
           git show "$GITHUB_SHA:.github/scripts/apply-nabu-erofs.sh" > "$GITHUB_WORKSPACE/apply-nabu-erofs.sh"
+          git show "$GITHUB_SHA:.github/scripts/apply-nabu-fuse-zram.sh" > "$GITHUB_WORKSPACE/apply-nabu-fuse-zram.sh"
           git show "$GITHUB_SHA:.github/scripts/apply-cgroup-v2-freezer.sh" > "$GITHUB_WORKSPACE/apply-cgroup-v2-freezer.sh"
           git show "$GITHUB_SHA:.github/scripts/apply-kernel-414186.sh" > "$GITHUB_WORKSPACE/apply-kernel-414186.sh"
           git show "$GITHUB_SHA:.github/scripts/apply-kernel-414357.sh" > "$GITHUB_WORKSPACE/apply-kernel-414357.sh"
@@ -122,6 +123,7 @@ jobs:
             "$GITHUB_WORKSPACE/apply-binder-los24-freeze.sh" \
             "$GITHUB_WORKSPACE/apply-nabu-perf-stability.sh" \
             "$GITHUB_WORKSPACE/apply-nabu-erofs.sh" \
+            "$GITHUB_WORKSPACE/apply-nabu-fuse-zram.sh" \
             "$GITHUB_WORKSPACE/apply-cgroup-v2-freezer.sh" \
             "$GITHUB_WORKSPACE/apply-kernel-414186.sh" \
             "$GITHUB_WORKSPACE/apply-kernel-414357.sh"
@@ -167,6 +169,7 @@ jobs:
                  '"$GITHUB_WORKSPACE/apply-binder-los24-freeze.sh"\n'
                  '"$GITHUB_WORKSPACE/apply-nabu-perf-stability.sh"\n'
                  '"$GITHUB_WORKSPACE/apply-nabu-erofs.sh"\n'
+                 '"$GITHUB_WORKSPACE/apply-nabu-fuse-zram.sh"\n'
                  '"$GITHUB_WORKSPACE/run28-extra-features.sh"\n'
                  '"$GITHUB_WORKSPACE/run17-btf-kprobe-scene-fix.sh"\n\n'
                  'run_step \'Instrument exact BTF rejection path\'')
@@ -220,6 +223,7 @@ jobs:
           grep -n 'apply-binder-los24-freeze' "$GITHUB_WORKSPACE/run17-orchestrate.sh"
           grep -n 'apply-nabu-perf-stability' "$GITHUB_WORKSPACE/run17-orchestrate.sh"
           grep -n 'apply-nabu-erofs' "$GITHUB_WORKSPACE/run17-orchestrate.sh"
+          grep -n 'apply-nabu-fuse-zram' "$GITHUB_WORKSPACE/run17-orchestrate.sh"
           ! grep -n 'run18-sukisu-swap' "$GITHUB_WORKSPACE/run17-orchestrate.sh"
           ! grep -n 'run19-kpm-enable' "$GITHUB_WORKSPACE/run17-orchestrate.sh"
           export CCACHE_DIR="$HOME/.ccache"
@@ -364,6 +368,16 @@ jobs:
           grep -Fxq 'CONFIG_F2FS_FS=y' "$CONFIG"
           grep -E '[[:space:]]erofs_fill_super$' "$GITHUB_WORKSPACE/run16-vmlinux-nm-all.txt" || nm "$VMLINUX" | grep -E '[[:space:]]erofs_fill_super$'
           grep -E '[[:space:]]z_erofs_lz4_decompress$' "$GITHUB_WORKSPACE/run16-vmlinux-nm-all.txt" || nm "$VMLINUX" | grep -E '[[:space:]]z_erofs_lz4_decompress$'
+          test -s "$GITHUB_WORKSPACE/nabu-fuse-zram-proof.txt"
+          grep -Fxq 'fuse_passthrough_commit=b5754b9385cdc61cb604f78d0a8d06c1e2d70089' "$GITHUB_WORKSPACE/nabu-fuse-zram-proof.txt"
+          grep -Fxq 'fuse_shortcircuit=disabled' "$GITHUB_WORKSPACE/nabu-fuse-zram-proof.txt"
+          grep -Fxq 'zram_writeback=staged' "$GITHUB_WORKSPACE/nabu-fuse-zram-proof.txt"
+          grep -Fxq 'CONFIG_FUSE_FS=y' "$CONFIG"
+          ! grep -Eq '^CONFIG_OPLUS_FEATURE_FUSE_FS_SHORTCIRCUIT=[ym]$' "$CONFIG"
+          grep -Fxq 'CONFIG_ZRAM_WRITEBACK=y' "$CONFIG"
+          grep -E '[[:space:]]fuse_passthrough_open$' "$GITHUB_WORKSPACE/run16-vmlinux-nm-all.txt" || nm "$VMLINUX" | grep -E '[[:space:]]fuse_passthrough_open$'
+          grep -E '[[:space:]]fuse_passthrough_read_iter$' "$GITHUB_WORKSPACE/run16-vmlinux-nm-all.txt" || nm "$VMLINUX" | grep -E '[[:space:]]fuse_passthrough_read_iter$'
+          grep -E '[[:space:]]backing_dev_store$' "$GITHUB_WORKSPACE/run16-vmlinux-nm-all.txt" || nm "$VMLINUX" | grep -E '[[:space:]]backing_dev_store$'
           grep -Fq 'BINDER_FREEZE' include/uapi/linux/android/binder.h
           grep -Fq 'BINDER_GET_FROZEN_INFO' include/uapi/linux/android/binder.h
           grep -Fq 'TF_UPDATE_TXN' include/uapi/linux/android/binder.h
@@ -434,7 +448,7 @@ jobs:
               "susfs_upstream_commit": os.environ["SUSFS_240_UPSTREAM"],
               "susfs_port_scope": ["priority UID package lookup", "sus_path UID filter", "open redirect retry lifetime", "mount lookup fast path"],
               "runtime_fixes": ["nullable RCU bitmap retirement", "fresh file for redirect retry", "fsnotify mark ownership", "freezer child inheritance"],
-              "ported_from_nabu": ["binder TF_UPDATE_TXN strict match", "adreno a6xx CCU flush-before-invalidate", "PELT 16ms + low-latency CFS tuning", "cpu-boost DRM wake boost", "mm watermark_scale_factor=150 extra_free_kbytes=24576", "adreno 60Hz-balanced devfreq", "EROFS filesystem (xattr+ACL+SELinux+LZ4+pcpu_kthread_hipri) + LZ4 1.9.x decompressor"],
+              "ported_from_nabu": ["binder TF_UPDATE_TXN strict match", "adreno a6xx CCU flush-before-invalidate", "PELT 16ms + low-latency CFS tuning", "cpu-boost DRM wake boost", "mm watermark_scale_factor=150 extra_free_kbytes=24576", "adreno 60Hz-balanced devfreq", "EROFS filesystem (xattr+ACL+SELinux+LZ4+pcpu_kthread_hipri) + LZ4 1.9.x decompressor", "AOSP FUSE Passthrough + CONFIG_ZRAM_WRITEBACK=y"],
               "preinit_status": "disabled_missing_legacy_exec_hooks",
               "fd_cloexec_policy": "upstream_preserved",
               "tcp_default_from_final_config": final_config['CONFIG_DEFAULT_TCP_CONG'].strip('"'),
@@ -458,7 +472,9 @@ jobs:
                   "K03_CGROUP_V2_FREEZER": True,
                   "K04_BINDER_FREEZE": True,
                   "K05_BPF_VERIFIER_LOG_FULL": True,
-                  "K06_EROFS_FS": True
+                  "K06_EROFS_FS": True,
+                  "K07_FUSE_PASSTHROUGH": True,
+                  "K08_ZRAM_WRITEBACK": True
               }
           }
           (stage_dir / "source-final-manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")

@@ -86,6 +86,16 @@ replace_once(
     "\t}\n",
     guard="fput(passthrough_filp);\n\t\treturn -EBADF;",
 )
+replace_once(
+    "fs/fuse/passthrough.c",
+    "\tif (ifl & IOCB_APPEND)\n"
+    "\t\tflags |= RWF_APPEND;\n",
+    "#ifdef RWF_APPEND\n"
+    "\tif (ifl & IOCB_APPEND)\n"
+    "\t\tflags |= RWF_APPEND;\n"
+    "#endif\n",
+    guard="#ifdef RWF_APPEND",
+)
 proof.append("passthrough_c_compat=applied")
 
 # 2. fs/fuse/Makefile: compile passthrough.o into fuse.o

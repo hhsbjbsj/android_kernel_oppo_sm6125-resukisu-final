@@ -381,17 +381,20 @@ print("[PASS] FUSE Passthrough source hooks staged cleanly", flush=True)
 PY
 
 if [[ -n "${OUT_DIR:-}" && -f "$OUT_DIR/.config" && -x scripts/config ]]; then
-  echo '===== Configure FUSE Passthrough (disable legacy shortcircuit) + ZRAM_WRITEBACK ====='
+  echo '===== Configure FUSE Passthrough (disable legacy shortcircuit) + ZRAM_WRITEBACK + SELINUX_DEVELOP ====='
   ./scripts/config --file "$OUT_DIR/.config" \
     -e FUSE_FS \
     -d OPLUS_FEATURE_FUSE_FS_SHORTCIRCUIT \
     -e ZRAM \
-    -e ZRAM_WRITEBACK
+    -e ZRAM_WRITEBACK \
+    -e SECURITY_SELINUX_DEVELOP
   grep -q '^CONFIG_FUSE_FS=y$' "$OUT_DIR/.config"
   ! grep -Eq '^CONFIG_OPLUS_FEATURE_FUSE_FS_SHORTCIRCUIT=[ym]$' "$OUT_DIR/.config"
   grep -q '^CONFIG_ZRAM_WRITEBACK=y$' "$OUT_DIR/.config"
+  grep -q '^CONFIG_SECURITY_SELINUX_DEVELOP=y$' "$OUT_DIR/.config"
   echo 'fuse_shortcircuit=disabled' >> "$NABU_FUSE_ZRAM_PROOF"
   echo 'zram_writeback=staged' >> "$NABU_FUSE_ZRAM_PROOF"
+  echo 'selinux_develop=enabled' >> "$NABU_FUSE_ZRAM_PROOF"
 fi
 
 cat "$NABU_FUSE_ZRAM_PROOF"

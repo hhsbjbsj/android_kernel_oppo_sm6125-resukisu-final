@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# Backport sys_epoll_pwait2 / compat_sys_epoll_pwait2 (syscall #441) for Android 17 (ColorOS 17) bionic on Linux 4.14.
+set -Eeuo pipefail
+
+python3 - <<'PY'
+from pathlib import Path
+
+# 1. include/uapi/asm-generic/unistd.h
+p_unistd = Path("include/uapi/asm-generic/unistd.h")
+s = p_unistd.read_text(encoding="utf-8")
+if "__NR_epoll_pwait2" not in s:
+    old = "#define __NR_pidfd_open 434\n__SYSCALL(__NR_pidfd_open, sys_pidfd_open)\n\n#undef __NR_syscalls\n#define __NR_syscalls 435"
+    new = (
+        "#define __NR_pidfd_open 434\n"
+        "__SYSCALL(__NR_pidfd_open, sys_pidfd_open)\n"
+        "#define __NR_epoll_pwait2 441\n"
+        "__SYSCALL(__NR_epoll_pwait2, sys_epoll_pwait2)\n\n"
+        "#undef __NR_syscalls\n"
+        "#define __NR_syscalls 442"
+    )
+    assert old in s, "[FATAL] Cannot locate __NR_pidfd_open/__NR_syscalls 435 in include/uapi/asm-generic/unistd.h"
+    p_unistd.write_text(s.replace(old, new, 1), encoding="utf-8")
+    print("[PASS] Patched include/uapi/asm-generic/unistd.h (__NR_epoll_pwait2=441, __NR_syscalls=442)")
+
+# 2. arch/arm64/include/asm/unistd32.h
+p_u32 = Path("arch/arm64/include/asm/unistd32.h")
+s = p_u32.read_text(encoding="utf-8")
+if "__NR_epoll_pwait2" not in s:
+    old = "#define __NR_pidfd_open 434\n__SYSCALL(__NR_pidfd_open, sys_pidfd_open)"
+    new = (
+        "#define __NR_pidfd_open 434\n"
+        "__SYSCALL(__NR_pidfd_open, sys_pidfd_open)\n"
+        "#define __NR_epoll_pwait2 441\n"
+        "__SYSCALL(__NR_epoll_pwait2, compat_sys_epoll_pwait2)"
+    )
+    assert old in s, "[FATAL] Cannot locate __NR_pidfd_open in arch/arm64/include/asm/unistd32.h"
+    p_u32.write_text(s.replace(old, new, 1), encoding="utf-8")
+    print("[PASS] Patched arch/arm64/include/asm/unistd32.h (__NR_epoll_pwait2=441)")
+
+# 3. arch/arm64/include/asm/unistd.h
+p_a64u = Path("arch/arm64/include/asm/unistd.h")
+s = p_a64u.read_text(encoding="utf-8")
+if "#define __NR_compat_syscalls\t\t435" in s:
+    p_a64u.write_text(s.replace("#define __NR_compat_syscalls\t\t435", "#define __NR_compat_syscalls\t\t442", 1), encoding="utf-8")
+    print("[PASS] Patched arch/arm64/include/asm/unistd.h (__NR_compat_syscalls=442)")
+
+# 4. include/linux/syscalls.h
+p_sys = Path("include/linux/syscalls.h")
+s = p_sys.read_text(encoding="utf-8")
+if "sys_epoll_pwait2" not in s:
+    anchor = "asmlinkage long sys_epoll_pwait(int epfd, struct epoll_event __user *events,"
+    idx = s.find(anchor)
+    assert idx != -1, "[FATAL] Cannot locate sys_epoll_pwait in include/linux/syscalls.h"
+    end = s.find(";", idx)
+    assert end != -1
+    decl = (
+        "\nasmlinkage long sys_epoll_pwait2(int epfd, struct epoll_event __user *events,\n"
+        "\t\t\t\t int maxevents, const void __user *timeout,\n"
+        "\t\t\t\t const sigset_t __user *sigmask, size_t sigsetsize);"
+    )
+    p_sys.write_text(s[:end+1] + decl + s[end+1:], encoding="utf-8")
+    print("[PASS] Patched include/linux/syscalls.h (sys_epoll_pwait2)")
+
+# 5. include/linux/compat.h
+p_compat = Path("include/linux/compat.h")
+s = p_compat.read_text(encoding="utf-8")
+if "compat_sys_epoll_pwait2" not in s:
+    anchor = "compat_sys_epoll_pwait("
+    idx = s.find(anchor)
+    assert idx != -1, "[FATAL] Cannot locate compat_sys_epoll_pwait in include/linux/compat.h"
+    end = s.find(";", idx)
+    assert end != -1
+    decl = (
+        "\nasmlinkage long compat_sys_epoll_pwait2(int epfd,\n"
+        "\t\t\tstruct epoll_event __user *events,\n"
+        "\t\t\tint maxevents, const void __user *timeout,\n"
+        "\t\t\tconst compat_sigset_t __user *sigmask,\n"
+        "\t\t\tcompat_size_t sigsetsize);"
+    )
+    p_compat.write_text(s[:end+1] + decl + s[end+1:], encoding="utf-8")
+    print("[PASS] Patched include/linux/compat.h (compat_sys_epoll_pwait2)")
+
+# 6. kernel/sys_ni.c
+p_ni = Path("kernel/sys_ni.c")
+s = p_ni.read_text(encoding="utf-8")
+if "sys_epoll_pwait2" not in s:
+    old = "cond_syscall(sys_epoll_pwait);"
+    assert old in s, "[FATAL] Cannot locate cond_syscall(sys_epoll_pwait) in kernel/sys_ni.c"
+    new = old + "\ncond_syscall(sys_epoll_pwait2);\ncond_syscall(compat_sys_epoll_pwait2);"
+    p_ni.write_text(s.replace(old, new, 1), encoding="utf-8")
+    print("[PASS] Patched kernel/sys_ni.c (cond_syscall epoll_pwait2)")
+
+# 7. fs/eventpoll.c
+p_ep = Path("fs/eventpoll.c")
+s = p_ep.read_text(encoding="utf-8")
+if "SYSCALL_DEFINE6(epoll_pwait2" not in s:
+    anchor = "SYSCALL_DEFINE6(epoll_pwait,"
+    idx = s.find(anchor)
+    assert idx != -1, "[FATAL] Cannot locate SYSCALL_DEFINE6(epoll_pwait) in fs/eventpoll.c"
+    # Insert helper + 64-bit syscall after epoll_pwait, and compat syscall after compat epoll_pwait
+    helper = """static int ep_parse_timeout64(const void __user *utimeout, int *out_ms)
+{
+\tstruct {
+\t\ts64 tv_sec;
+\t\ts64 tv_nsec;
+\t} kts;
+\ts64 ms;
+
+\tif (!utimeout) {
+\t\t*out_ms = -1;
+\t\treturn 0;
+\t}
+\tif (copy_from_user(&kts, utimeout, sizeof(kts)))
+\t\treturn -EFAULT;
+\tif (kts.tv_sec < 0 || kts.tv_nsec < 0 || kts.tv_nsec >= NSEC_PER_SEC)
+\t\treturn -EINVAL;
+\tif (kts.tv_sec == 0 && kts.tv_nsec == 0) {
+\t\t*out_ms = 0;
+\t\treturn 0;
+\t}
+\tif (kts.tv_sec >= (s64)(INT_MAX / MSEC_PER_SEC)) {
+\t\t*out_ms = INT_MAX;
+\t\treturn 0;
+\t}
+\tms = kts.tv_sec * MSEC_PER_SEC +
+\t     (kts.tv_nsec + NSEC_PER_MSEC - 1) / NSEC_PER_MSEC;
+\tif (ms > INT_MAX)
+\t\tms = INT_MAX;
+\t*out_ms = (int)ms;
+\treturn 0;
+}
+
+"""
+    s = s[:idx] + helper + s[idx:]
+    compat_anchor = "#ifdef CONFIG_COMPAT\nCOMPAT_SYSCALL_DEFINE6(epoll_pwait,"
+    cidx = s.find(compat_anchor)
+    assert cidx != -1, "[FATAL] Cannot locate COMPAT_SYSCALL_DEFINE6(epoll_pwait) in fs/eventpoll.c"
+    sys64 = """SYSCALL_DEFINE6(epoll_pwait2, int, epfd, struct epoll_event __user *, events,
+\t\tint, maxevents, const void __user *, timeout,
+\t\tconst sigset_t __user *, sigmask, size_t, sigsetsize)
+{
+\tint timeout_ms;
+\tint err = ep_parse_timeout64(timeout, &timeout_ms);
+
+\tif (err)
+\t\treturn err;
+\treturn sys_epoll_pwait(epfd, events, maxevents, timeout_ms,
+\t\t\t       sigmask, sigsetsize);
+}
+
+"""
+    s = s[:cidx] + sys64 + s[cidx:]
+    # Find end of CONFIG_COMPAT block right after compat_sys_epoll_pwait
+    c2 = s.find("COMPAT_SYSCALL_DEFINE6(epoll_pwait,")
+    endif_idx = s.find("#endif", c2)
+    assert endif_idx != -1, "[FATAL] Cannot locate #endif after COMPAT_SYSCALL_DEFINE6(epoll_pwait)"
+    sys32 = """
+COMPAT_SYSCALL_DEFINE6(epoll_pwait2, int, epfd,
+\t\t\tstruct epoll_event __user *, events,
+\t\t\tint, maxevents, const void __user *, timeout,
+\t\t\tconst compat_sigset_t __user *, sigmask,
+\t\t\tcompat_size_t, sigsetsize)
+{
+\tint timeout_ms;
+\tint err = ep_parse_timeout64(timeout, &timeout_ms);
+
+\tif (err)
+\t\treturn err;
+\treturn compat_sys_epoll_pwait(epfd, events, maxevents, timeout_ms,
+\t\t\t\t      sigmask, sigsetsize);
+}
+"""
+    s = s[:endif_idx] + sys32 + s[endif_idx:]
+    p_ep.write_text(s, encoding="utf-8")
+    print("[PASS] Patched fs/eventpoll.c (sys_epoll_pwait2 + compat_sys_epoll_pwait2)")
+PY

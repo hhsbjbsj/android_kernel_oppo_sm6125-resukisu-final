@@ -102,6 +102,7 @@ jobs:
           git show "$GITHUB_SHA:.github/scripts/apply-nabu-perf-stability.sh" > "$GITHUB_WORKSPACE/apply-nabu-perf-stability.sh"
           git show "$GITHUB_SHA:.github/scripts/apply-nabu-erofs.sh" > "$GITHUB_WORKSPACE/apply-nabu-erofs.sh"
           git show "$GITHUB_SHA:.github/scripts/apply-nabu-fuse-zram.sh" > "$GITHUB_WORKSPACE/apply-nabu-fuse-zram.sh"
+          git show "$GITHUB_SHA:.github/scripts/apply-a17-epoll-pwait2.sh" > "$GITHUB_WORKSPACE/apply-a17-epoll-pwait2.sh"
           git show "$GITHUB_SHA:.github/scripts/apply-cgroup-v2-freezer.sh" > "$GITHUB_WORKSPACE/apply-cgroup-v2-freezer.sh"
           git show "$GITHUB_SHA:.github/scripts/apply-kernel-414186.sh" > "$GITHUB_WORKSPACE/apply-kernel-414186.sh"
           git show "$GITHUB_SHA:.github/scripts/apply-kernel-414357.sh" > "$GITHUB_WORKSPACE/apply-kernel-414357.sh"
@@ -124,6 +125,7 @@ jobs:
             "$GITHUB_WORKSPACE/apply-nabu-perf-stability.sh" \
             "$GITHUB_WORKSPACE/apply-nabu-erofs.sh" \
             "$GITHUB_WORKSPACE/apply-nabu-fuse-zram.sh" \
+            "$GITHUB_WORKSPACE/apply-a17-epoll-pwait2.sh" \
             "$GITHUB_WORKSPACE/apply-cgroup-v2-freezer.sh" \
             "$GITHUB_WORKSPACE/apply-kernel-414186.sh" \
             "$GITHUB_WORKSPACE/apply-kernel-414357.sh"
@@ -170,6 +172,7 @@ jobs:
                  '"$GITHUB_WORKSPACE/apply-nabu-perf-stability.sh"\n'
                  '"$GITHUB_WORKSPACE/apply-nabu-erofs.sh"\n'
                  '"$GITHUB_WORKSPACE/apply-nabu-fuse-zram.sh"\n'
+                 '"$GITHUB_WORKSPACE/apply-a17-epoll-pwait2.sh"\n'
                  '"$GITHUB_WORKSPACE/run28-extra-features.sh"\n'
                  '"$GITHUB_WORKSPACE/run17-btf-kprobe-scene-fix.sh"\n\n'
                  'run_step \'Instrument exact BTF rejection path\'')

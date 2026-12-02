@@ -261,7 +261,7 @@ old_be = """\t} else if ((insn_state[w] & 0xF0) == DISCOVERED) {
 \t\tverbose("back-edge from insn %d to %d\\n", t, w);
 \t\treturn -EINVAL;"""
 new_be = """\t} else if ((insn_state[w] & 0xF0) == DISCOVERED) {
-\t\tif (env->allow_ptr_leaks) {
+\t\tif (capable(CAP_SYS_ADMIN)) {
 \t\t\t/* Linux 5.3+ bounded loops: disable pruning at back-edge target to avoid ancestor cycles;
 \t\t\t * do_check() guarantees termination under BPF_COMPLEXITY_LIMIT_INSNS.
 \t\t\t */

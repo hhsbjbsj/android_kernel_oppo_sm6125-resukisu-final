@@ -184,4 +184,59 @@ elif "5.15.148" in sc:
     print("[PASS] kernel/sys.c already uses 5.15.148 for netbpfload compat uname")
 else:
     raise SystemExit("[FATAL] Cannot locate 5.4.186 in kernel/sys.c for Android 17 netbpfload uname bump!")
+
+# 9. Allow BPF_F_ANY_ALIGNMENT (1U << 1) in bpf_prog_load & log exact verifier tail on netbpfload failure
+p_bpfsys = Path("kernel/bpf/syscall.c")
+bs = p_bpfsys.read_text(encoding="utf-8")
+if "PCHM30-BPF-FAIL" not in bs:
+    old_flags = """\tif (CHECK_ATTR(BPF_PROG_LOAD))
+\t\treturn -EINVAL;
+
+\tif (attr->prog_flags & ~BPF_F_STRICT_ALIGNMENT)
+\t\treturn -EINVAL;"""
+    new_flags = """\tif (CHECK_ATTR(BPF_PROG_LOAD)) {
+\t\tpr_err("PCHM30-BPF-FAIL: CHECK_ATTR type=%d flags=0x%x insns=%u name=%.16s\\n",
+\t\t       type, attr->prog_flags, attr->insn_cnt, attr->prog_name);
+\t\treturn -EINVAL;
+\t}
+
+\tif (attr->prog_flags & ~(BPF_F_STRICT_ALIGNMENT | (1U << 1))) {
+\t\tpr_err("PCHM30-BPF-FAIL: prog_flags=0x%x type=%d name=%.16s\\n",
+\t\t       attr->prog_flags, type, attr->prog_name);
+\t\treturn -EINVAL;
+\t}"""
+    assert old_flags in bs, "[FATAL] Cannot locate CHECK_ATTR/prog_flags in kernel/bpf/syscall.c"
+    bs = bs.replace(old_flags, new_flags, 1)
+
+    old_chk = """\t/* run eBPF verifier */
+\terr = bpf_check(&prog, attr, uattr);
+\tif (err < 0)
+\t\tgoto free_used_maps;"""
+    new_chk = """\t/* run eBPF verifier */
+\terr = bpf_check(&prog, attr, uattr);
+\tif (err < 0) {
+\t\tpr_err("PCHM30-BPF-FAIL: bpf_check err=%d type=%d attach=%d flags=0x%x insns=%u name=%.16s\\n",
+\t\t       err, type, attr->expected_attach_type, attr->prog_flags, attr->insn_cnt, attr->prog_name);
+\t\tif (attr->log_buf && attr->log_size > 0) {
+\t\t\tchar *kbuf = kmalloc(1024, GFP_KERNEL);
+\t\t\tif (kbuf) {
+\t\t\t\tlong ulen = strnlen_user(u64_to_user_ptr(attr->log_buf), attr->log_size);
+\t\t\t\tif (ulen > 1) {
+\t\t\t\t\tsize_t len = ulen - 1;
+\t\t\t\t\tsize_t off = len > 900 ? len - 900 : 0;
+\t\t\t\t\tsize_t cp = min_t(size_t, len - off, 900);
+\t\t\t\t\tif (!copy_from_user(kbuf, u64_to_user_ptr(attr->log_buf) + off, cp)) {
+\t\t\t\t\t\tkbuf[cp] = '\\0';
+\t\t\t\t\t\tpr_err("PCHM30-BPF-LOG: %s\\n", kbuf);
+\t\t\t\t\t}
+\t\t\t\t}
+\t\t\t\tkfree(kbuf);
+\t\t\t}
+\t\t}
+\t\tgoto free_used_maps;
+\t}"""
+    assert old_chk in bs, "[FATAL] Cannot locate bpf_check block in kernel/bpf/syscall.c"
+    bs = bs.replace(old_chk, new_chk, 1)
+    p_bpfsys.write_text(bs, encoding="utf-8")
+    print("[PASS] Patched kernel/bpf/syscall.c (BPF_F_ANY_ALIGNMENT + PCHM30-BPF-FAIL verifier tail log)")
 PY

@@ -372,4 +372,464 @@ if p_sks.is_file():
         sks = sks.replace(old_a, new_a)
         p_sks.write_text(sks, encoding="utf-8")
         print("[PASS] Backported ARG_PTR_TO_SOCK_COMMON + sk_fullsock guard in net/core/bpf_sk_storage.c")
+
+# 13. Backport bpf_sk_lookup_tcp(#84), bpf_sk_lookup_udp(#85), bpf_sk_release(#86), bpf_skc_lookup_tcp(#99) for Android 17 netd.o!
+p_uapi = Path("include/uapi/linux/bpf.h")
+us = p_uapi.read_text(encoding="utf-8")
+if "struct bpf_sock_tuple" not in us:
+    old_t = "struct bpf_sock {"
+    assert old_t in us, "[FATAL] Cannot locate struct bpf_sock in include/uapi/linux/bpf.h"
+    tuple_def = """struct bpf_sock_tuple {
+\tunion {
+\t\tstruct {
+\t\t\t__be32 saddr;
+\t\t\t__be32 daddr;
+\t\t\t__be16 sport;
+\t\t\t__be16 dport;
+\t\t} ipv4;
+\t\tstruct {
+\t\t\t__be32 saddr[4];
+\t\t\t__be32 daddr[4];
+\t\t\t__be16 sport;
+\t\t\t__be16 dport;
+\t\t} ipv6;
+\t};
+};
+
+"""
+    p_uapi.write_text(us.replace(old_t, tuple_def + old_t, 1), encoding="utf-8")
+    print("[PASS] Added struct bpf_sock_tuple to include/uapi/linux/bpf.h")
+
+p_lbpf = Path("include/linux/bpf.h")
+ls = p_lbpf.read_text(encoding="utf-8")
+if "RET_PTR_TO_SOCK_COMMON_OR_NULL" not in ls:
+    old_r = "\tRET_PTR_TO_SOCKET_OR_NULL,\t/* returns a pointer to a socket or NULL */"
+    new_r = old_r + "\n\tRET_PTR_TO_SOCK_COMMON_OR_NULL,\t/* returns a pointer to a sock_common or NULL */"
+    assert old_r in ls, "[FATAL] Cannot locate RET_PTR_TO_SOCKET_OR_NULL in include/linux/bpf.h"
+    p_lbpf.write_text(ls.replace(old_r, new_r, 1), encoding="utf-8")
+    print("[PASS] Added RET_PTR_TO_SOCK_COMMON_OR_NULL to include/linux/bpf.h")
+
+p_ver = Path("kernel/bpf/verifier.c")
+vs = p_ver.read_text(encoding="utf-8")
+if "BPF_FUNC_sk_lookup_tcp" not in vs:
+    old_rel = """static bool is_release_function(enum bpf_func_id func_id)
+{
+\treturn func_id == BPF_FUNC_ringbuf_submit ||
+\t       func_id == BPF_FUNC_ringbuf_discard;
+}
+
+static bool is_acquire_function(enum bpf_func_id func_id)
+{
+\treturn func_id == BPF_FUNC_ringbuf_reserve;
+}
+
+static void release_reg_references(struct bpf_verifier_state *state, int id)
+{
+\tstruct bpf_reg_state *regs = state->regs, *reg;
+\tint i;
+
+\tfor (i = 0; i < MAX_BPF_REG; i++)
+\t\tif ((regs[i].type == PTR_TO_MEM ||
+\t\t     regs[i].type == PTR_TO_MEM_OR_NULL) &&
+\t\t    regs[i].id == id)
+\t\t\tmark_reg_unknown(regs, i);
+
+\tfor (i = 0; i < state->allocated_stack / BPF_REG_SIZE; i++) {
+\t\tif (state->stack[i].slot_type[0] != STACK_SPILL)
+\t\t\tcontinue;
+\t\treg = &state->stack[i].spilled_ptr;
+\t\tif ((reg->type == PTR_TO_MEM ||
+\t\t     reg->type == PTR_TO_MEM_OR_NULL) && reg->id == id)
+\t\t\t__mark_reg_unknown(reg);
+\t}
+}"""
+    new_rel = """static bool is_release_function(enum bpf_func_id func_id)
+{
+\treturn func_id == BPF_FUNC_ringbuf_submit ||
+\t       func_id == BPF_FUNC_ringbuf_discard ||
+\t       func_id == BPF_FUNC_sk_release;
+}
+
+static bool is_acquire_function(enum bpf_func_id func_id)
+{
+\treturn func_id == BPF_FUNC_ringbuf_reserve ||
+\t       func_id == BPF_FUNC_sk_lookup_tcp ||
+\t       func_id == BPF_FUNC_sk_lookup_udp ||
+\t       func_id == BPF_FUNC_skc_lookup_tcp;
+}
+
+static bool state_has_ref(const struct bpf_verifier_state *state, int id)
+{
+\tint i;
+
+\tif (!id)
+\t\treturn false;
+\tfor (i = 0; i < state->acquired_refs; i++)
+\t\tif (state->refs[i].id == id)
+\t\t\treturn true;
+\treturn false;
+}
+
+static bool reg_is_refcounted_type(enum bpf_reg_type type)
+{
+\treturn type == PTR_TO_MEM || type == PTR_TO_MEM_OR_NULL ||
+\t       type == PTR_TO_SOCKET || type == PTR_TO_SOCKET_OR_NULL ||
+\t       type == PTR_TO_SOCK_COMMON || type == PTR_TO_SOCK_COMMON_OR_NULL;
+}
+
+static void release_reg_references(struct bpf_verifier_state *state, int id)
+{
+\tstruct bpf_reg_state *regs = state->regs, *reg;
+\tint i;
+
+\tfor (i = 0; i < MAX_BPF_REG; i++)
+\t\tif (reg_is_refcounted_type(regs[i].type) &&
+\t\t    regs[i].id == id)
+\t\t\tmark_reg_unknown(regs, i);
+
+\tfor (i = 0; i < state->allocated_stack / BPF_REG_SIZE; i++) {
+\t\tif (state->stack[i].slot_type[0] != STACK_SPILL)
+\t\t\tcontinue;
+\t\treg = &state->stack[i].spilled_ptr;
+\t\tif (reg_is_refcounted_type(reg->type) && reg->id == id)
+\t\t\t__mark_reg_unknown(reg);
+\t}
+}"""
+    assert old_rel in vs, "[FATAL] Cannot locate is_release_function/release_reg_references in kernel/bpf/verifier.c"
+    vs = vs.replace(old_rel, new_rel, 1)
+
+    old_arg = """\t} else if (arg_type == ARG_PTR_TO_SOCK_COMMON) {
+\t\texpected_type = PTR_TO_SOCK_COMMON;
+\t\t/* A full socket is also a valid sock_common pointer. */
+\t\tif (!type_is_sk_pointer(type))
+\t\t\tgoto err_type;"""
+    new_arg = """\t} else if (arg_type == ARG_PTR_TO_SOCK_COMMON) {
+\t\texpected_type = PTR_TO_SOCK_COMMON;
+\t\t/* A full socket is also a valid sock_common pointer. */
+\t\tif (!type_is_sk_pointer(type))
+\t\t\tgoto err_type;
+\t\tif (reg->id && !meta->ptr_id)
+\t\t\tmeta->ptr_id = reg->id;"""
+    assert old_arg in vs, "[FATAL] Cannot locate ARG_PTR_TO_SOCK_COMMON in kernel/bpf/verifier.c"
+    vs = vs.replace(old_arg, new_arg, 1)
+
+    old_ret = """\t} else if (fn->ret_type == RET_PTR_TO_SOCKET_OR_NULL) {
+\t\tmark_reg_known_zero(regs, BPF_REG_0);
+\t\tregs[BPF_REG_0].type = PTR_TO_SOCKET_OR_NULL;
+\t\tregs[BPF_REG_0].id = ++env->id_gen;"""
+    new_ret = """\t} else if (fn->ret_type == RET_PTR_TO_SOCKET_OR_NULL ||
+\t\t   fn->ret_type == RET_PTR_TO_SOCK_COMMON_OR_NULL) {
+\t\tmark_reg_known_zero(regs, BPF_REG_0);
+\t\tregs[BPF_REG_0].type = fn->ret_type == RET_PTR_TO_SOCKET_OR_NULL ?
+\t\t\t\t       PTR_TO_SOCKET_OR_NULL : PTR_TO_SOCK_COMMON_OR_NULL;
+\t\tif (is_acquire_function(func_id)) {
+\t\t\tint id = acquire_reference_state(env, insn_idx);
+\t\t\tif (id < 0)
+\t\t\t\treturn id;
+\t\t\tregs[BPF_REG_0].id = id;
+\t\t} else {
+\t\t\tregs[BPF_REG_0].id = ++env->id_gen;
+\t\t}"""
+    assert old_ret in vs, "[FATAL] Cannot locate RET_PTR_TO_SOCKET_OR_NULL in kernel/bpf/verifier.c"
+    vs = vs.replace(old_ret, new_ret, 1)
+
+    old_mmr = """static void mark_map_reg(struct bpf_reg_state *reg, u32 id, bool is_null)
+{
+\tif ((reg->type == PTR_TO_MAP_VALUE_OR_NULL ||
+\t     reg->type == PTR_TO_SOCKET_OR_NULL ||
+\t     reg->type == PTR_TO_SOCK_COMMON_OR_NULL ||
+\t     reg->type == PTR_TO_MEM_OR_NULL) && reg->id == id) {
+\t\t/* Old offset (both fixed and variable parts) should
+\t\t * have been known-zero, because we don't allow pointer
+\t\t * arithmetic on pointers that might be NULL.
+\t\t */
+\t\tif (WARN_ON_ONCE(reg->smin_value || reg->smax_value ||
+\t\t\t\t !tnum_equals_const(reg->var_off, 0) ||
+\t\t\t\t reg->off)) {
+\t\t\t__mark_reg_known_zero(reg);
+\t\t\treg->off = 0;
+\t\t}
+\t\tif (is_null) {
+\t\t\treg->type = SCALAR_VALUE;
+\t\t} else if (reg->type == PTR_TO_MAP_VALUE_OR_NULL) {
+\t\t\tif (reg->map_ptr->inner_map_meta) {
+\t\t\t\treg->type = CONST_PTR_TO_MAP;
+\t\t\t\treg->map_ptr = reg->map_ptr->inner_map_meta;
+\t\t\t} else {
+\t\t\t\treg->type = PTR_TO_MAP_VALUE;
+\t\t\t}
+\t\t} else if (reg->type == PTR_TO_SOCKET_OR_NULL) {
+\t\t\treg->type = PTR_TO_SOCKET;
+\t\t} else if (reg->type == PTR_TO_SOCK_COMMON_OR_NULL) {
+\t\t\treg->type = PTR_TO_SOCK_COMMON;
+\t\t} else if (reg->type == PTR_TO_MEM_OR_NULL) {
+\t\t\treg->type = PTR_TO_MEM;
+\t\t}
+\t\tif (is_null || reg->type != PTR_TO_MEM)
+\t\t\treg->id = 0;
+\t}
+}
+
+/* The logic is similar to find_good_pkt_pointers(), both could eventually
+ * be folded together at some point.
+ */
+static void mark_map_regs(struct bpf_verifier_state *state, u32 regno,
+\t\t\t  bool is_null)
+{
+\tstruct bpf_reg_state *regs = state->regs;
+\tu32 id = regs[regno].id;
+\tint i;
+
+\tif (regs[regno].type == PTR_TO_MEM_OR_NULL && is_null)
+\t\tWARN_ON_ONCE(release_reference_state(state, id));
+
+\tfor (i = 0; i < MAX_BPF_REG; i++)
+\t\tmark_map_reg(&regs[i], id, is_null);
+
+\tfor (i = 0; i < state->allocated_stack / BPF_REG_SIZE; i++) {
+\t\tif (state->stack[i].slot_type[0] != STACK_SPILL)
+\t\t\tcontinue;
+\t\tmark_map_reg(&state->stack[i].spilled_ptr, id, is_null);
+\t}
+}"""
+    new_mmr = """static void mark_map_reg(struct bpf_reg_state *reg, u32 id, bool is_null, bool is_ref)
+{
+\tif ((reg->type == PTR_TO_MAP_VALUE_OR_NULL ||
+\t     reg->type == PTR_TO_SOCKET_OR_NULL ||
+\t     reg->type == PTR_TO_SOCK_COMMON_OR_NULL ||
+\t     reg->type == PTR_TO_MEM_OR_NULL) && reg->id == id) {
+\t\t/* Old offset (both fixed and variable parts) should
+\t\t * have been known-zero, because we don't allow pointer
+\t\t * arithmetic on pointers that might be NULL.
+\t\t */
+\t\tif (WARN_ON_ONCE(reg->smin_value || reg->smax_value ||
+\t\t\t\t !tnum_equals_const(reg->var_off, 0) ||
+\t\t\t\t reg->off)) {
+\t\t\t__mark_reg_known_zero(reg);
+\t\t\treg->off = 0;
+\t\t}
+\t\tif (is_null) {
+\t\t\treg->type = SCALAR_VALUE;
+\t\t} else if (reg->type == PTR_TO_MAP_VALUE_OR_NULL) {
+\t\t\tif (reg->map_ptr->inner_map_meta) {
+\t\t\t\treg->type = CONST_PTR_TO_MAP;
+\t\t\t\treg->map_ptr = reg->map_ptr->inner_map_meta;
+\t\t\t} else {
+\t\t\t\treg->type = PTR_TO_MAP_VALUE;
+\t\t\t}
+\t\t} else if (reg->type == PTR_TO_SOCKET_OR_NULL) {
+\t\t\treg->type = PTR_TO_SOCKET;
+\t\t} else if (reg->type == PTR_TO_SOCK_COMMON_OR_NULL) {
+\t\t\treg->type = PTR_TO_SOCK_COMMON;
+\t\t} else if (reg->type == PTR_TO_MEM_OR_NULL) {
+\t\t\treg->type = PTR_TO_MEM;
+\t\t}
+\t\tif (is_null || !is_ref)
+\t\t\treg->id = 0;
+\t}
+}
+
+/* The logic is similar to find_good_pkt_pointers(), both could eventually
+ * be folded together at some point.
+ */
+static void mark_map_regs(struct bpf_verifier_state *state, u32 regno,
+\t\t\t  bool is_null)
+{
+\tstruct bpf_reg_state *regs = state->regs;
+\tu32 id = regs[regno].id;
+\tbool is_ref = state_has_ref(state, id);
+\tint i;
+
+\tif (is_ref && is_null)
+\t\tWARN_ON_ONCE(release_reference_state(state, id));
+
+\tfor (i = 0; i < MAX_BPF_REG; i++)
+\t\tmark_map_reg(&regs[i], id, is_null, is_ref);
+
+\tfor (i = 0; i < state->allocated_stack / BPF_REG_SIZE; i++) {
+\t\tif (state->stack[i].slot_type[0] != STACK_SPILL)
+\t\t\tcontinue;
+\t\tmark_map_reg(&state->stack[i].spilled_ptr, id, is_null, is_ref);
+\t}
+}"""
+    assert old_mmr in vs, "[FATAL] Cannot locate mark_map_reg/mark_map_regs in kernel/bpf/verifier.c"
+    vs = vs.replace(old_mmr, new_mmr, 1)
+    p_ver.write_text(vs, encoding="utf-8")
+    print("[PASS] Backported sk_lookup_tcp/udp/sk_release reference tracking in kernel/bpf/verifier.c")
+
+p_flt = Path("net/core/filter.c")
+fs = p_flt.read_text(encoding="utf-8")
+if "bpf_sk_lookup_tcp_proto" not in fs:
+    old_inc = "#include <net/tcp.h>"
+    new_inc = "#include <net/tcp.h>\n#include <net/udp.h>\n#include <net/net_namespace.h>\n#if IS_BUILTIN(CONFIG_IPV6)\n#include <net/inet6_hashtables.h>\n#endif"
+    assert old_inc in fs, "[FATAL] Cannot locate #include <net/tcp.h> in net/core/filter.c"
+    fs = fs.replace(old_inc, new_inc, 1)
+
+    old_fs_anchor = """static const struct bpf_func_proto bpf_sk_fullsock_proto = {
+\t.func\t\t= bpf_sk_fullsock,
+\t.gpl_only\t= false,
+\t.ret_type\t= RET_PTR_TO_SOCKET_OR_NULL,
+\t.arg1_type\t= ARG_PTR_TO_SOCK_COMMON,
+};"""
+    sk_lookup_code = old_fs_anchor + """
+
+static inline struct net *bpf_skb_lookup_net(struct sk_buff *skb)
+{
+\tif (skb->dev)
+\t\treturn dev_net(skb->dev);
+\tif (skb->sk)
+\t\treturn sock_net(skb->sk);
+\treturn &init_net;
+}
+
+static struct sock *__bpf_sk_lookup(struct sk_buff *skb,
+\t\t\t\t    struct bpf_sock_tuple *tuple, u32 len,
+\t\t\t\t    struct net *caller_net, u64 netns_id,
+\t\t\t\t    u8 proto, u64 flags, bool fullsock)
+{
+\tstruct sock *sk = NULL;
+\tstruct net *net = caller_net;
+\tint dif = skb->dev ? skb->dev->ifindex : 0;
+\tbool refcounted = false;
+
+\tif (unlikely(flags))
+\t\treturn NULL;
+\tif (netns_id != (u64)-1) {
+\t\tif (netns_id > S32_MAX)
+\t\t\treturn NULL;
+\t\tnet = get_net_ns_by_id(caller_net, netns_id);
+\t\tif (!net)
+\t\t\treturn NULL;
+\t}
+
+\tif (len == sizeof(tuple->ipv4)) {
+\t\tif (proto == IPPROTO_TCP) {
+\t\t\tsk = __inet_lookup(net, &tcp_hashinfo, NULL, 0,
+\t\t\t\t\t   tuple->ipv4.saddr, tuple->ipv4.sport,
+\t\t\t\t\t   tuple->ipv4.daddr, tuple->ipv4.dport,
+\t\t\t\t\t   dif, 0, &refcounted);
+\t\t\tif (sk && !refcounted && !refcount_inc_not_zero(&sk->sk_refcnt))
+\t\t\t\tsk = NULL;
+\t\t} else if (proto == IPPROTO_UDP) {
+\t\t\tsk = __udp4_lib_lookup(net, tuple->ipv4.saddr, tuple->ipv4.sport,
+\t\t\t\t\t       tuple->ipv4.daddr, tuple->ipv4.dport,
+\t\t\t\t\t       dif, 0, &udp_table, NULL);
+\t\t\tif (sk && !refcount_inc_not_zero(&sk->sk_refcnt))
+\t\t\t\tsk = NULL;
+\t\t}
+#if IS_BUILTIN(CONFIG_IPV6)
+\t} else if (len == sizeof(tuple->ipv6)) {
+\t\tconst struct in6_addr *src = (const struct in6_addr *)tuple->ipv6.saddr;
+\t\tconst struct in6_addr *dst = (const struct in6_addr *)tuple->ipv6.daddr;
+\t\tif (proto == IPPROTO_TCP) {
+\t\t\tsk = __inet6_lookup(net, &tcp_hashinfo, NULL, 0,
+\t\t\t\t\t    src, tuple->ipv6.sport,
+\t\t\t\t\t    dst, ntohs(tuple->ipv6.dport),
+\t\t\t\t\t    dif, 0, &refcounted);
+\t\t\tif (sk && !refcounted && !refcount_inc_not_zero(&sk->sk_refcnt))
+\t\t\t\tsk = NULL;
+\t\t} else if (proto == IPPROTO_UDP) {
+\t\t\tsk = __udp6_lib_lookup(net, src, tuple->ipv6.sport,
+\t\t\t\t\t       dst, tuple->ipv6.dport,
+\t\t\t\t\t       dif, 0, &udp_table, NULL);
+\t\t\tif (sk && !refcount_inc_not_zero(&sk->sk_refcnt))
+\t\t\t\tsk = NULL;
+\t\t}
+#endif
+\t}
+
+\tif (netns_id != (u64)-1)
+\t\tput_net(net);
+
+\tif (sk && fullsock && !sk_fullsock(sk)) {
+\t\tsock_gen_put(sk);
+\t\tsk = NULL;
+\t}
+\treturn sk;
+}
+
+BPF_CALL_5(bpf_sk_lookup_tcp, struct sk_buff *, skb,
+\t   struct bpf_sock_tuple *, tuple, u32, len, u64, netns_id, u64, flags)
+{
+\treturn (unsigned long)__bpf_sk_lookup(skb, tuple, len, bpf_skb_lookup_net(skb),
+\t\t\t\t\t      netns_id, IPPROTO_TCP, flags, true);
+}
+
+static const struct bpf_func_proto bpf_sk_lookup_tcp_proto = {
+\t.func\t\t= bpf_sk_lookup_tcp,
+\t.gpl_only\t= false,
+\t.ret_type\t= RET_PTR_TO_SOCKET_OR_NULL,
+\t.arg1_type\t= ARG_PTR_TO_CTX,
+\t.arg2_type\t= ARG_PTR_TO_MEM,
+\t.arg3_type\t= ARG_CONST_SIZE,
+\t.arg4_type\t= ARG_ANYTHING,
+\t.arg5_type\t= ARG_ANYTHING,
+};
+
+BPF_CALL_5(bpf_sk_lookup_udp, struct sk_buff *, skb,
+\t   struct bpf_sock_tuple *, tuple, u32, len, u64, netns_id, u64, flags)
+{
+\treturn (unsigned long)__bpf_sk_lookup(skb, tuple, len, bpf_skb_lookup_net(skb),
+\t\t\t\t\t      netns_id, IPPROTO_UDP, flags, true);
+}
+
+static const struct bpf_func_proto bpf_sk_lookup_udp_proto = {
+\t.func\t\t= bpf_sk_lookup_udp,
+\t.gpl_only\t= false,
+\t.ret_type\t= RET_PTR_TO_SOCKET_OR_NULL,
+\t.arg1_type\t= ARG_PTR_TO_CTX,
+\t.arg2_type\t= ARG_PTR_TO_MEM,
+\t.arg3_type\t= ARG_CONST_SIZE,
+\t.arg4_type\t= ARG_ANYTHING,
+\t.arg5_type\t= ARG_ANYTHING,
+};
+
+BPF_CALL_5(bpf_skc_lookup_tcp, struct sk_buff *, skb,
+\t   struct bpf_sock_tuple *, tuple, u32, len, u64, netns_id, u64, flags)
+{
+\treturn (unsigned long)__bpf_sk_lookup(skb, tuple, len, bpf_skb_lookup_net(skb),
+\t\t\t\t\t      netns_id, IPPROTO_TCP, flags, false);
+}
+
+static const struct bpf_func_proto bpf_skc_lookup_tcp_proto = {
+\t.func\t\t= bpf_skc_lookup_tcp,
+\t.gpl_only\t= false,
+\t.ret_type\t= RET_PTR_TO_SOCK_COMMON_OR_NULL,
+\t.arg1_type\t= ARG_PTR_TO_CTX,
+\t.arg2_type\t= ARG_PTR_TO_MEM,
+\t.arg3_type\t= ARG_CONST_SIZE,
+\t.arg4_type\t= ARG_ANYTHING,
+\t.arg5_type\t= ARG_ANYTHING,
+};
+
+BPF_CALL_1(bpf_sk_release, struct sock *, sk)
+{
+\tif (sk) {
+\t\tsock_gen_put(sk);
+\t\treturn 0;
+\t}
+\treturn -EINVAL;
+}
+
+static const struct bpf_func_proto bpf_sk_release_proto = {
+\t.func\t\t= bpf_sk_release,
+\t.gpl_only\t= false,
+\t.ret_type\t= RET_INTEGER,
+\t.arg1_type\t= ARG_PTR_TO_SOCK_COMMON,
+};"""
+    assert old_fs_anchor in fs, "[FATAL] Cannot locate bpf_sk_fullsock_proto in net/core/filter.c"
+    fs = fs.replace(old_fs_anchor, sk_lookup_code, 1)
+
+    old_case = "\tcase BPF_FUNC_sk_fullsock:\n\t\treturn &bpf_sk_fullsock_proto;"
+    new_case = (
+        "\tcase BPF_FUNC_sk_fullsock:\n\t\treturn &bpf_sk_fullsock_proto;\n"
+        "\tcase BPF_FUNC_sk_lookup_tcp:\n\t\treturn &bpf_sk_lookup_tcp_proto;\n"
+        "\tcase BPF_FUNC_sk_lookup_udp:\n\t\treturn &bpf_sk_lookup_udp_proto;\n"
+        "\tcase BPF_FUNC_skc_lookup_tcp:\n\t\treturn &bpf_skc_lookup_tcp_proto;\n"
+        "\tcase BPF_FUNC_sk_release:\n\t\treturn &bpf_sk_release_proto;"
+    )
+    assert fs.count(old_case) == 2, f"[FATAL] Expected 2 BPF_FUNC_sk_fullsock cases in net/core/filter.c, got {fs.count(old_case)}"
+    fs = fs.replace(old_case, new_case)
+    p_flt.write_text(fs, encoding="utf-8")
+    print("[PASS] Backported bpf_sk_lookup_tcp/udp/skc_lookup_tcp/sk_release in net/core/filter.c")
 PY

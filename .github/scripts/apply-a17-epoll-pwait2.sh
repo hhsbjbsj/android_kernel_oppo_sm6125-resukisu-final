@@ -173,4 +173,15 @@ COMPAT_SYSCALL_DEFINE6(epoll_pwait2, int, epfd,
     s = s[:endif_idx] + sys32 + s[endif_idx:]
     p_ep.write_text(s, encoding="utf-8")
     print("[PASS] Patched fs/eventpoll.c (sys_epoll_pwait2 + compat_sys_epoll_pwait2)")
+
+# 8. Upgrade netbpfload compat uname 5.4.186 -> 5.15.148 for Android 17 (26Q4 requires >= 5.15)
+p_sysc = Path("kernel/sys.c")
+sc = p_sysc.read_text(encoding="utf-8")
+if "5.4.186" in sc:
+    p_sysc.write_text(sc.replace("5.4.186", "5.15.148"), encoding="utf-8")
+    print("[PASS] Upgraded A16-BPF compat uname in kernel/sys.c: 5.4.186 -> 5.15.148")
+elif "5.15.148" in sc:
+    print("[PASS] kernel/sys.c already uses 5.15.148 for netbpfload compat uname")
+else:
+    raise SystemExit("[FATAL] Cannot locate 5.4.186 in kernel/sys.c for Android 17 netbpfload uname bump!")
 PY

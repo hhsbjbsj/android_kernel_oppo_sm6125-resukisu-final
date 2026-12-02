@@ -253,8 +253,29 @@ if "PCHM30-BPF-FAIL" not in bs:
 p_ver = Path("kernel/bpf/verifier.c")
 vs = p_ver.read_text(encoding="utf-8")
 if "#define BPF_COMPLEXITY_LIMIT_INSNS\t131072" in vs:
-    p_ver.write_text(vs.replace("#define BPF_COMPLEXITY_LIMIT_INSNS\t131072", "#define BPF_COMPLEXITY_LIMIT_INSNS\t1000000", 1), encoding="utf-8")
+    vs = vs.replace("#define BPF_COMPLEXITY_LIMIT_INSNS\t131072", "#define BPF_COMPLEXITY_LIMIT_INSNS\t1000000", 1)
     print("[PASS] Raised BPF_COMPLEXITY_LIMIT_INSNS: 131072 -> 1000000 in kernel/bpf/verifier.c")
+
+# 10b. Allow bounded loops in check_cfg() for privileged programs (Linux 5.3+ dscpPolicy.o!)
+old_be = """\t} else if ((insn_state[w] & 0xF0) == DISCOVERED) {
+\t\tverbose("back-edge from insn %d to %d\\n", t, w);
+\t\treturn -EINVAL;"""
+new_be = """\t} else if ((insn_state[w] & 0xF0) == DISCOVERED) {
+\t\tif (env->allow_ptr_leaks) {
+\t\t\t/* Linux 5.3+ bounded loops: disable pruning at back-edge target to avoid ancestor cycles;
+\t\t\t * do_check() guarantees termination under BPF_COMPLEXITY_LIMIT_INSNS.
+\t\t\t */
+\t\t\tenv->explored_states[w] = NULL;
+\t\t\tinsn_state[t] = DISCOVERED | e;
+\t\t\treturn 0;
+\t\t}
+\t\tverbose("back-edge from insn %d to %d\\n", t, w);
+\t\treturn -EINVAL;"""
+if "Linux 5.3+ bounded loops" not in vs:
+    assert old_be in vs, "[FATAL] Cannot locate back-edge rejection in kernel/bpf/verifier.c"
+    vs = vs.replace(old_be, new_be, 1)
+    print("[PASS] Enabled bounded loops for privileged BPF programs in kernel/bpf/verifier.c")
+p_ver.write_text(vs, encoding="utf-8")
 
 # 11. Backport __sk_buff->gso_size (offset 176, size 4, Linux 5.4+ commit c58a991c) for Android 17 offload.o!
 for hdr_rel in ("include/uapi/linux/bpf.h", "tools/include/uapi/linux/bpf.h"):

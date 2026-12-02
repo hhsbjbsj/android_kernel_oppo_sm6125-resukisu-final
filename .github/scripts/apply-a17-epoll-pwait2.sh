@@ -832,4 +832,79 @@ static const struct bpf_func_proto bpf_sk_release_proto = {
     fs = fs.replace(old_case, new_case)
     p_flt.write_text(fs, encoding="utf-8")
     print("[PASS] Backported bpf_sk_lookup_tcp/udp/skc_lookup_tcp/sk_release in net/core/filter.c")
+
+# 14. Expose get_current_pid_tgid / get_current_comm / sk_storage in sock_addr_func_proto & cgroup_base_func_proto (Android 17 netd.o bind4_inet4_bind_5_15_t!)
+p_flt = Path("net/core/filter.c")
+fs = p_flt.read_text(encoding="utf-8")
+if "BPF_FUNC_get_current_pid_tgid" not in fs:
+    old_sa = """\tcase BPF_FUNC_get_current_uid_gid:
+\t\treturn &bpf_get_current_uid_gid_proto;
+\tcase BPF_FUNC_bind:"""
+    new_sa = """\tcase BPF_FUNC_get_current_uid_gid:
+\t\treturn &bpf_get_current_uid_gid_proto;
+\tcase BPF_FUNC_get_current_pid_tgid:
+\t\treturn &bpf_get_current_pid_tgid_proto;
+\tcase BPF_FUNC_get_current_comm:
+\t\treturn &bpf_get_current_comm_proto;
+\tcase BPF_FUNC_sk_storage_get:
+\t\treturn &bpf_sk_storage_get_proto;
+\tcase BPF_FUNC_sk_storage_delete:
+\t\treturn &bpf_sk_storage_delete_proto;
+\tcase BPF_FUNC_bind:"""
+    assert old_sa in fs, "[FATAL] Cannot locate sock_addr_func_proto in net/core/filter.c"
+    fs = fs.replace(old_sa, new_sa, 1)
+
+    old_sf = """\tcase BPF_FUNC_get_current_uid_gid:
+\t\treturn &bpf_get_current_uid_gid_proto;
+\tcase BPF_FUNC_get_socket_cookie:
+\t\treturn &bpf_get_socket_cookie_sock_proto;"""
+    new_sf = """\tcase BPF_FUNC_get_current_uid_gid:
+\t\treturn &bpf_get_current_uid_gid_proto;
+\tcase BPF_FUNC_get_current_pid_tgid:
+\t\treturn &bpf_get_current_pid_tgid_proto;
+\tcase BPF_FUNC_get_current_comm:
+\t\treturn &bpf_get_current_comm_proto;
+\tcase BPF_FUNC_get_socket_cookie:
+\t\treturn &bpf_get_socket_cookie_sock_proto;"""
+    assert old_sf in fs, "[FATAL] Cannot locate sock_filter_func_proto in net/core/filter.c"
+    fs = fs.replace(old_sf, new_sf, 1)
+    p_flt.write_text(fs, encoding="utf-8")
+    print("[PASS] Exposed get_current_pid_tgid/comm/sk_storage in sock_addr_func_proto & sock_filter_func_proto")
+
+p_cg = Path("kernel/bpf/cgroup.c")
+cs = p_cg.read_text(encoding="utf-8")
+if "BPF_FUNC_get_current_pid_tgid" not in cs:
+    old_cb = """\tcase BPF_FUNC_get_current_uid_gid:
+\t\treturn &bpf_get_current_uid_gid_proto;"""
+    new_cb = """\tcase BPF_FUNC_get_current_uid_gid:
+\t\treturn &bpf_get_current_uid_gid_proto;
+\tcase BPF_FUNC_get_current_pid_tgid:
+\t\treturn &bpf_get_current_pid_tgid_proto;
+\tcase BPF_FUNC_get_current_comm:
+\t\treturn &bpf_get_current_comm_proto;
+\tcase BPF_FUNC_get_prandom_u32:
+\t\treturn &bpf_get_prandom_u32_proto;
+\tcase BPF_FUNC_ringbuf_output:
+\t\treturn &bpf_ringbuf_output_proto;
+\tcase BPF_FUNC_ringbuf_reserve:
+\t\treturn &bpf_ringbuf_reserve_proto;
+\tcase BPF_FUNC_ringbuf_submit:
+\t\treturn &bpf_ringbuf_submit_proto;
+\tcase BPF_FUNC_ringbuf_discard:
+\t\treturn &bpf_ringbuf_discard_proto;
+\tcase BPF_FUNC_ringbuf_query:
+\t\treturn &bpf_ringbuf_query_proto;"""
+    assert old_cb in cs, "[FATAL] Cannot locate cgroup_base_func_proto in kernel/bpf/cgroup.c"
+    cs = cs.replace(old_cb, new_cb, 1)
+
+    old_sa_ret = """\tret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[type], &ctx, BPF_PROG_RUN);
+
+\treturn ret == 1 ? 0 : -EPERM;"""
+    new_sa_ret = """\tret = BPF_PROG_RUN_ARRAY(cgrp->bpf.effective[type], &ctx, BPF_PROG_RUN);
+
+\treturn (ret & 1) ? 0 : -EPERM;"""
+    assert old_sa_ret in cs, "[FATAL] Cannot locate __cgroup_bpf_run_filter_sock_addr return in kernel/bpf/cgroup.c"
+    cs = cs.replace(old_sa_ret, new_sa_ret, 1)
+    p_cg.write_text(cs, encoding="utf-8")
+    print("[PASS] Exposed get_current_pid_tgid/comm/ringbuf & bit0 bind return in kernel/bpf/cgroup.c")
 PY

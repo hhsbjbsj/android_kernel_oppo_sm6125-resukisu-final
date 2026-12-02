@@ -218,16 +218,25 @@ if "PCHM30-BPF-FAIL" not in bs:
 \t\tpr_err("PCHM30-BPF-FAIL: bpf_check err=%d type=%d attach=%d flags=0x%x insns=%u name=%.16s\\n",
 \t\t       err, type, attr->expected_attach_type, attr->prog_flags, attr->insn_cnt, attr->prog_name);
 \t\tif (attr->log_buf && attr->log_size > 0) {
-\t\t\tchar *kbuf = kmalloc(1024, GFP_KERNEL);
+\t\t\tchar *kbuf = kmalloc(2048, GFP_KERNEL);
 \t\t\tif (kbuf) {
 \t\t\t\tlong ulen = strnlen_user(u64_to_user_ptr(attr->log_buf), attr->log_size);
 \t\t\t\tif (ulen > 1) {
 \t\t\t\t\tsize_t len = ulen - 1;
-\t\t\t\t\tsize_t off = len > 900 ? len - 900 : 0;
-\t\t\t\t\tsize_t cp = min_t(size_t, len - off, 900);
+\t\t\t\t\tsize_t off = len > 1800 ? len - 1800 : 0;
+\t\t\t\t\tsize_t cp = min_t(size_t, len - off, 1800);
 \t\t\t\t\tif (!copy_from_user(kbuf, u64_to_user_ptr(attr->log_buf) + off, cp)) {
+\t\t\t\t\t\tchar *p = kbuf;
+\t\t\t\t\t\tchar *nl;
 \t\t\t\t\t\tkbuf[cp] = '\\0';
-\t\t\t\t\t\tpr_err("PCHM30-BPF-LOG: %s\\n", kbuf);
+\t\t\t\t\t\twhile ((nl = strchr(p, '\\n')) != NULL) {
+\t\t\t\t\t\t\t*nl = '\\0';
+\t\t\t\t\t\t\tif (*p)
+\t\t\t\t\t\t\t\tpr_err("PCHM30-BPF-L: %.220s\\n", p);
+\t\t\t\t\t\t\tp = nl + 1;
+\t\t\t\t\t\t}
+\t\t\t\t\t\tif (*p)
+\t\t\t\t\t\t\tpr_err("PCHM30-BPF-L: %.220s\\n", p);
 \t\t\t\t\t}
 \t\t\t\t}
 \t\t\t\tkfree(kbuf);
@@ -238,5 +247,12 @@ if "PCHM30-BPF-FAIL" not in bs:
     assert old_chk in bs, "[FATAL] Cannot locate bpf_check block in kernel/bpf/syscall.c"
     bs = bs.replace(old_chk, new_chk, 1)
     p_bpfsys.write_text(bs, encoding="utf-8")
-    print("[PASS] Patched kernel/bpf/syscall.c (BPF_F_ANY_ALIGNMENT + PCHM30-BPF-FAIL verifier tail log)")
+    print("[PASS] Patched kernel/bpf/syscall.c (BPF_F_ANY_ALIGNMENT + line-by-line PCHM30-BPF-L verifier log)")
+
+# 10. Raise BPF_COMPLEXITY_LIMIT_INSNS from 131072 -> 1000000 (Linux 5.2+ standard for Android 17 BPF)
+p_ver = Path("kernel/bpf/verifier.c")
+vs = p_ver.read_text(encoding="utf-8")
+if "#define BPF_COMPLEXITY_LIMIT_INSNS\t131072" in vs:
+    p_ver.write_text(vs.replace("#define BPF_COMPLEXITY_LIMIT_INSNS\t131072", "#define BPF_COMPLEXITY_LIMIT_INSNS\t1000000", 1), encoding="utf-8")
+    print("[PASS] Raised BPF_COMPLEXITY_LIMIT_INSNS: 131072 -> 1000000 in kernel/bpf/verifier.c")
 PY

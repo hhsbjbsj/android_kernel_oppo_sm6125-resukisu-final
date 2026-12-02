@@ -255,4 +255,78 @@ vs = p_ver.read_text(encoding="utf-8")
 if "#define BPF_COMPLEXITY_LIMIT_INSNS\t131072" in vs:
     p_ver.write_text(vs.replace("#define BPF_COMPLEXITY_LIMIT_INSNS\t131072", "#define BPF_COMPLEXITY_LIMIT_INSNS\t1000000", 1), encoding="utf-8")
     print("[PASS] Raised BPF_COMPLEXITY_LIMIT_INSNS: 131072 -> 1000000 in kernel/bpf/verifier.c")
+
+# 11. Backport __sk_buff->gso_size (offset 176, size 4, Linux 5.4+ commit c58a991c) for Android 17 offload.o!
+for hdr_rel in ("include/uapi/linux/bpf.h", "tools/include/uapi/linux/bpf.h"):
+    p_bh = Path(hdr_rel)
+    if p_bh.is_file():
+        hs = p_bh.read_text(encoding="utf-8")
+        if "gso_size;" not in hs:
+            old_sk = "\t__bpf_md_ptr(struct bpf_sock *, sk);\n};"
+            new_sk = "\t__bpf_md_ptr(struct bpf_sock *, sk);\n\t__u32 gso_size;\n};"
+            assert old_sk in hs, f"[FATAL] Cannot locate __sk_buff sk tail in {hdr_rel}"
+            p_bh.write_text(hs.replace(old_sk, new_sk, 1), encoding="utf-8")
+            print(f"[PASS] Added __u32 gso_size (off=176) to struct __sk_buff in {hdr_rel}")
+
+p_flt = Path("net/core/filter.c")
+fs = p_flt.read_text(encoding="utf-8")
+if "struct __sk_buff, gso_size" not in fs:
+    old_val = """\tcase bpf_ctx_range(struct __sk_buff, gso_segs):
+\t\tif (type != BPF_READ || size != size_default)
+\t\t\treturn false;
+\t\tbreak;"""
+    new_val = """\tcase bpf_ctx_range(struct __sk_buff, gso_segs):
+\tcase bpf_ctx_range(struct __sk_buff, gso_size):
+\t\tif (type != BPF_READ || size != size_default)
+\t\t\treturn false;
+\t\tbreak;"""
+    assert old_val in fs, "[FATAL] Cannot locate gso_segs in bpf_skb_is_valid_access"
+    fs = fs.replace(old_val, new_val, 1)
+
+    old_conv = """\tcase offsetof(struct __sk_buff, gso_segs):
+#ifdef NET_SKBUFF_DATA_USES_OFFSET
+\t\t*insn++ = BPF_LDX_MEM(BPF_FIELD_SIZEOF(struct sk_buff, end),
+\t\t\t\t      BPF_REG_AX, si->src_reg,
+\t\t\t\t      offsetof(struct sk_buff, end));
+\t\t*insn++ = BPF_LDX_MEM(BPF_FIELD_SIZEOF(struct sk_buff, head),
+\t\t\t\t      si->dst_reg, si->src_reg,
+\t\t\t\t      offsetof(struct sk_buff, head));
+\t\t*insn++ = BPF_ALU64_REG(BPF_ADD, si->dst_reg, BPF_REG_AX);
+#else
+\t\t*insn++ = BPF_LDX_MEM(BPF_FIELD_SIZEOF(struct sk_buff, end),
+\t\t\t\t      si->dst_reg, si->src_reg,
+\t\t\t\t      offsetof(struct sk_buff, end));
+#endif
+\t\t*insn++ = BPF_LDX_MEM(
+\t\t\tBPF_FIELD_SIZEOF(struct skb_shared_info, gso_segs),
+\t\t\tsi->dst_reg, si->dst_reg,
+\t\t\tbpf_target_off(struct skb_shared_info, gso_segs, 2,
+\t\t\t\t       target_size));
+\t\tbreak;"""
+    new_conv = old_conv + """
+
+\tcase offsetof(struct __sk_buff, gso_size):
+#ifdef NET_SKBUFF_DATA_USES_OFFSET
+\t\t*insn++ = BPF_LDX_MEM(BPF_FIELD_SIZEOF(struct sk_buff, end),
+\t\t\t\t      BPF_REG_AX, si->src_reg,
+\t\t\t\t      offsetof(struct sk_buff, end));
+\t\t*insn++ = BPF_LDX_MEM(BPF_FIELD_SIZEOF(struct sk_buff, head),
+\t\t\t\t      si->dst_reg, si->src_reg,
+\t\t\t\t      offsetof(struct sk_buff, head));
+\t\t*insn++ = BPF_ALU64_REG(BPF_ADD, si->dst_reg, BPF_REG_AX);
+#else
+\t\t*insn++ = BPF_LDX_MEM(BPF_FIELD_SIZEOF(struct sk_buff, end),
+\t\t\t\t      si->dst_reg, si->src_reg,
+\t\t\t\t      offsetof(struct sk_buff, end));
+#endif
+\t\t*insn++ = BPF_LDX_MEM(
+\t\t\tBPF_FIELD_SIZEOF(struct skb_shared_info, gso_size),
+\t\t\tsi->dst_reg, si->dst_reg,
+\t\t\tbpf_target_off(struct skb_shared_info, gso_size, 2,
+\t\t\t\t       target_size));
+\t\tbreak;"""
+    assert old_conv in fs, "[FATAL] Cannot locate gso_segs ctx rewrite in net/core/filter.c"
+    fs = fs.replace(old_conv, new_conv, 1)
+    p_flt.write_text(fs, encoding="utf-8")
+    print("[PASS] Backported __sk_buff->gso_size ctx access & rewrite in net/core/filter.c")
 PY

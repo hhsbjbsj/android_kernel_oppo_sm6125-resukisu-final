@@ -350,4 +350,26 @@ if "struct __sk_buff, gso_size" not in fs:
     fs = fs.replace(old_conv, new_conv, 1)
     p_flt.write_text(fs, encoding="utf-8")
     print("[PASS] Backported __sk_buff->gso_size ctx access & rewrite in net/core/filter.c")
+
+# 12. Allow bpf_sk_storage_get/delete to accept PTR_TO_SOCK_COMMON (Linux 5.8+ for Android 17 netd.o!)
+p_sks = Path("net/core/bpf_sk_storage.c")
+if p_sks.is_file():
+    sks = p_sks.read_text(encoding="utf-8")
+    if "ARG_PTR_TO_SOCK_COMMON" not in sks:
+        old_g = "\tif (flags > BPF_SK_STORAGE_GET_F_CREATE)\n\t\treturn (unsigned long)NULL;"
+        new_g = "\tif (!sk || !sk_fullsock(sk) || flags > BPF_SK_STORAGE_GET_F_CREATE)\n\t\treturn (unsigned long)NULL;"
+        assert old_g in sks, "[FATAL] Cannot locate bpf_sk_storage_get flags check in net/core/bpf_sk_storage.c"
+        sks = sks.replace(old_g, new_g, 1)
+
+        old_d = "BPF_CALL_2(bpf_sk_storage_delete, struct bpf_map *, map, struct sock *, sk)\n{\n\tif (refcount_inc_not_zero(&sk->sk_refcnt)) {"
+        new_d = "BPF_CALL_2(bpf_sk_storage_delete, struct bpf_map *, map, struct sock *, sk)\n{\n\tif (!sk || !sk_fullsock(sk))\n\t\treturn -EINVAL;\n\n\tif (refcount_inc_not_zero(&sk->sk_refcnt)) {"
+        assert old_d in sks, "[FATAL] Cannot locate bpf_sk_storage_delete in net/core/bpf_sk_storage.c"
+        sks = sks.replace(old_d, new_d, 1)
+
+        old_a = "\t.arg2_type\t= ARG_PTR_TO_SOCKET,"
+        new_a = "\t.arg2_type\t= ARG_PTR_TO_SOCK_COMMON,"
+        assert sks.count(old_a) == 2, f"[FATAL] Expected 2 ARG_PTR_TO_SOCKET in net/core/bpf_sk_storage.c, got {sks.count(old_a)}"
+        sks = sks.replace(old_a, new_a)
+        p_sks.write_text(sks, encoding="utf-8")
+        print("[PASS] Backported ARG_PTR_TO_SOCK_COMMON + sk_fullsock guard in net/core/bpf_sk_storage.c")
 PY

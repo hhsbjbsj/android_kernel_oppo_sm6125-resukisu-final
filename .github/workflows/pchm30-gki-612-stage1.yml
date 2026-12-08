@@ -5,12 +5,6 @@ on:
   push:
     branches:
       - 'pchm30-gki-6.12-*'
-    paths:
-      - '.github/workflows/pchm30-gki-612-stage1.yml'
-      - 'kernel/pchm30_612_gki.fragment'
-      - 'kernel/dts/sm6125-oppo-pchm30.dts'
-      - 'scripts/stage1_stage_pchm30_612.py'
-      - 'scripts/stage1_verify_612_gates.py'
 
 permissions:
   contents: read

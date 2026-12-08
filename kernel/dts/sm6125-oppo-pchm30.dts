@@ -48,12 +48,15 @@
 		};
 	};
 
+	/* Delete zero-size upstream stub; ABL populates real /memory dynamically */
+	/delete-node/ memory@40000000;
+
 	reserved-memory {
 		#address-cells = <2>;
 		#size-cells = <2>;
 		ranges;
 
-		/* Remove shifted upstream SM6125 nodes that do NOT match PCHM30 /proc/iomem */
+		/* Remove shifted/unused upstream SM6125 nodes that do NOT match PCHM30 /proc/iomem */
 		/delete-node/ memory@4ab00000;
 		/delete-node/ memory@4b000000;
 		/delete-node/ memory@52e00000;
@@ -64,11 +67,17 @@
 		/delete-node/ memory@57110000;
 		/delete-node/ memory@57115000;
 		/delete-node/ memory@5f800000;
+		/delete-node/ memory@f3000000;
+		/delete-node/ memory@f3400000;
+		/delete-node/ memory@13fc00000;
 
-		/* Live-verified pstore/ramoops window (0x62000000, 4 MiB) */
+		/* Live-verified pstore/ramoops window aligned to OPPO Run 152 console-ramoops offset (0x6217effd):
+		 * Run 152 has extra devinfo-size=0x1000, so using size 0x3ff000 makes dump_mem_sz=0x17f000 (5 dumps)
+		 * placing console-ramoops-0 at the EXACT same physical address 0x6217effd!
+		 */
 		pstore_mem: ramoops@62000000 {
 			compatible = "ramoops";
-			reg = <0x0 0x62000000 0x0 0x400000>;
+			reg = <0x0 0x62000000 0x0 0x3ff000>;
 			record-size = <0x40000>;
 			console-size = <0x40000>;
 			ftrace-size = <0x40000>;
@@ -289,8 +298,17 @@
 	};
 };
 
+&dispcc {
+	status = "disabled";
+};
+
+&mdss {
+	status = "disabled";
+};
+
 &tlmm {
-	gpio-reserved-ranges = <22 2>, <28 6>;
+	/* OPPO PCHM30 (19021): TZ/XPU-protected QUP SE GPIOs (FP SPI 0..3, SE9 10..13, SE3 14..15, SE8 18..21, SE5 22..25, SE6/SE7 28..33) */
+	gpio-reserved-ranges = <0 4>, <10 4>, <14 2>, <18 4>, <22 4>, <28 6>;
 };
 
 &ufs_mem_hc {

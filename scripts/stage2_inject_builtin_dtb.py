@@ -185,6 +185,25 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
     setup_c.write_text(text, encoding="utf-8")
     print(f"[PASS] Injected built-in PCHM30 DTB ({compiled_dtb.stat().st_size} B) + warm-reboot watchdog into arch/arm64/kernel/")
 
+    # 3. Temporary Stage 2 TLMM GPIO access trace so any remaining XPU-protected GPIO pin prints its exact index before reset
+    pinctrl_msm = kernel_dir / "drivers/pinctrl/qcom/pinctrl-msm.c"
+    if pinctrl_msm.is_file():
+        pm_text = pinctrl_msm.read_text(encoding="utf-8")
+        if "pchm30_tlmm: read_ctl" not in pm_text:
+            target_pat = re.compile(
+                r"(msm_gpio_get_direction\s*\([^)]*\)\s*\{.*?g\s*=\s*&pctrl->soc->groups\[offset\];\s*\n)",
+                re.S,
+            )
+            m_pm = target_pat.search(pm_text)
+            if m_pm:
+                pm_text = (
+                    pm_text[: m_pm.end()]
+                    + '\tpr_emerg("pchm30_tlmm: read_ctl gpio=%u\\n", offset);\n'
+                    + pm_text[m_pm.end() :]
+                )
+                pinctrl_msm.write_text(pm_text, encoding="utf-8")
+                print("[PASS] Added Stage 2 TLMM per-GPIO probe trace to drivers/pinctrl/qcom/pinctrl-msm.c")
+
 
 def main() -> None:
     ap = argparse.ArgumentParser()

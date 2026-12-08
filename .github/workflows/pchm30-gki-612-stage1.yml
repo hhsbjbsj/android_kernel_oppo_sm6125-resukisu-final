@@ -96,6 +96,9 @@ jobs:
             --reports-dir "$GITHUB_WORKSPACE/reports" \
             --fast-bringup
 
+          python3 overlay/scripts/stage2_apply_ext4_compat.py \
+            --kernel-dir "$GITHUB_WORKSPACE/ack"
+
       - name: Resolve GKI 6.12 + db845c + PCHM30 configuration
         run: |
           set -Eeuo pipefail
@@ -176,6 +179,10 @@ jobs:
             exit "$RC"
           fi
 
+          # Produce boot v1 compatible Image.gz-dtb (GZIP kernel + appended PCHM30 DTB)
+          cat out/arch/arm64/boot/Image.gz out/arch/arm64/boot/dts/qcom/sm6125-oppo-pchm30.dtb > out/arch/arm64/boot/Image.gz-dtb
+          ls -lh out/arch/arm64/boot/Image.gz out/arch/arm64/boot/Image.gz-dtb out/arch/arm64/boot/dts/qcom/sm6125-oppo-pchm30.dtb
+
       - name: Verify Stage 1 GKI 6.12 gates
         run: |
           set -Eeuo pipefail
@@ -206,6 +213,7 @@ jobs:
             ack/out/.config
             ack/out/arch/arm64/boot/Image
             ack/out/arch/arm64/boot/Image.gz
+            ack/out/arch/arm64/boot/Image.gz-dtb
             ack/out/arch/arm64/boot/dts/qcom/sm6125-*.dtb
 
       - name: Write Stage 1 summary

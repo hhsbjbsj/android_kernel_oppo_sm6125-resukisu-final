@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: BSD-3-Clause
 /*
  * OPPO A11 / A11x (PCHM30, board 19021, pcbVersion 40) — Linux 6.12 Mainline / GKI DTS
+ * Stage 2 Bootable Bring-up Configuration
  *
- * All root IDs and reserved-memory addresses below are verified directly against
- * the live PCHM30 device snapshot (5b6c7899, /sys/firmware/devicetree/base & /proc/iomem):
- *   - SoC / PMIC : SM6125 + PM6125@0 + PMI632@2
- *   - Storage    : SKhynix UFS (4804000.ufshc, H9HQ16AFAMMDAR)
- *   - USB        : DWC3 (4e00000.ssusb)
- *   - Display/TP : BOE NT36525B video-mode TDDI (720x1600, aw9962 backlight)
- *   - Audio PA   : AW87339 + SIA81XX (rst GPIO 113)
+ * Verified directly against live PCHM30 hardware snapshot (5b6c7899):
+ *   - ABL IDs    : qcom,msm-id=<394 0x10000>, qcom,board-id=<34 0>, oppo,dtsi_no=<19021>
+ *   - Reserved   : Exact live /proc/iomem holes (TZ 0x46200000+0x3c00000, PIL 0x6ab00000..0x78317000)
+ *   - pstore     : ramoops@62000000 (4 MiB)
+ *   - Splash FB  : simple-framebuffer@5c000000 (720x1600, a8r8g8b8)
+ *   - Storage    : SKhynix UFS (4804000.ufshc, vcc=l24, vccq2=l11, phy=l4/l10)
+ *   - USB ADB    : DWC3 (4e00000.ssusb, peripheral mode, qusb2phy=l7/l10/l15)
  */
 
 /dts-v1/;
@@ -52,7 +53,17 @@
 		#size-cells = <2>;
 		ranges;
 
-		/* cont_splash_mem@5c000000 is already defined natively by sm6125.dtsi */
+		/* Remove shifted upstream SM6125 nodes that do NOT match PCHM30 /proc/iomem */
+		/delete-node/ memory@4ab00000;
+		/delete-node/ memory@4b000000;
+		/delete-node/ memory@52e00000;
+		/delete-node/ memory@53300000;
+		/delete-node/ memory@53500000;
+		/delete-node/ memory@55300000;
+		/delete-node/ memory@57100000;
+		/delete-node/ memory@57110000;
+		/delete-node/ memory@57115000;
+		/delete-node/ memory@5f800000;
 
 		/* Live-verified pstore/ramoops window (0x62000000, 4 MiB) */
 		pstore_mem: ramoops@62000000 {
@@ -65,10 +76,242 @@
 			ecc-size = <0>;
 		};
 
-		/* Live-verified OPPO XBL/UEFI kboot log region (avoid RAM collision) */
+		/* Live-verified OPPO XBL/UEFI kboot log region */
 		kboot_uboot_logmem: kboot-log@62500000 {
 			reg = <0x0 0x62500000 0x0 0x100000>;
 			no-map;
 		};
+
+		/* Live-verified PCHM30 PIL/Subsystem reserved regions (0x6ab00000..0x78317000) */
+		camera_mem: memory@6ab00000 {
+			reg = <0x0 0x6ab00000 0x0 0x500000>;
+			no-map;
+		};
+
+		modem_mem: memory@6b000000 {
+			reg = <0x0 0x6b000000 0x0 0x8e00000>;
+			no-map;
+		};
+
+		venus_mem: memory@73e00000 {
+			reg = <0x0 0x73e00000 0x0 0x500000>;
+			no-map;
+		};
+
+		wlan_msa_mem: memory@74300000 {
+			reg = <0x0 0x74300000 0x0 0x200000>;
+			no-map;
+		};
+
+		cdsp_mem: memory@74500000 {
+			reg = <0x0 0x74500000 0x0 0x1e00000>;
+			no-map;
+		};
+
+		adsp_pil_mem: memory@76300000 {
+			reg = <0x0 0x76300000 0x0 0x2000000>;
+			no-map;
+		};
+
+		ipa_fw_mem: memory@78300000 {
+			reg = <0x0 0x78300000 0x0 0x10000>;
+			no-map;
+		};
+
+		ipa_gsi_mem: memory@78310000 {
+			reg = <0x0 0x78310000 0x0 0x5000>;
+			no-map;
+		};
+
+		gpu_mem: memory@78315000 {
+			reg = <0x0 0x78315000 0x0 0x2000>;
+			no-map;
+		};
 	};
+};
+
+/* Expand TrustZone removed_region@46200000 from 0x2d00000 to live-verified 0x3c00000 */
+&reserved_mem1 {
+	reg = <0x0 0x46200000 0x0 0x3c00000>;
+};
+
+&hsusb_phy1 {
+	vdd-supply = <&vreg_l7a>;
+	vdda-pll-supply = <&vreg_l10a>;
+	vdda-phy-dpdm-supply = <&vreg_l15a>;
+	status = "okay";
+};
+
+&pon_pwrkey {
+	status = "okay";
+};
+
+&pon_resin {
+	linux,code = <KEY_VOLUMEDOWN>;
+	status = "okay";
+};
+
+&rpm_requests {
+	regulators-0 {
+		compatible = "qcom,rpm-pm6125-regulators";
+
+		vreg_s6a: s6 {
+			regulator-min-microvolt = <936000>;
+			regulator-max-microvolt = <1422000>;
+		};
+
+		vreg_l1a: l1 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1256000>;
+		};
+
+		vreg_l2a: l2 {
+			regulator-min-microvolt = <1000000>;
+			regulator-max-microvolt = <1056000>;
+		};
+
+		vreg_l3a: l3 {
+			regulator-min-microvolt = <1000000>;
+			regulator-max-microvolt = <1064000>;
+		};
+
+		vreg_l4a: l4 {
+			regulator-min-microvolt = <872000>;
+			regulator-max-microvolt = <976000>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l5a: l5 {
+			regulator-min-microvolt = <1648000>;
+			regulator-max-microvolt = <2950000>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l6a: l6 {
+			regulator-min-microvolt = <576000>;
+			regulator-max-microvolt = <656000>;
+		};
+
+		vreg_l7a: l7 {
+			regulator-min-microvolt = <872000>;
+			regulator-max-microvolt = <976000>;
+		};
+
+		vreg_l8a: l8 {
+			regulator-min-microvolt = <400000>;
+			regulator-max-microvolt = <728000>;
+		};
+
+		vreg_l9a: l9 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1896000>;
+		};
+
+		vreg_l10a: l10 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1896000>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l11a: l11 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1952000>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l12a: l12 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1996000>;
+		};
+
+		vreg_l13a: l13 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1832000>;
+		};
+
+		vreg_l14a: l14 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1904000>;
+		};
+
+		vreg_l15a: l15 {
+			regulator-min-microvolt = <3104000>;
+			regulator-max-microvolt = <3232000>;
+		};
+
+		vreg_l16a: l16 {
+			regulator-min-microvolt = <1800000>;
+			regulator-max-microvolt = <1904000>;
+		};
+
+		vreg_l17a: l17 {
+			regulator-min-microvolt = <1248000>;
+			regulator-max-microvolt = <1304000>;
+		};
+
+		vreg_l18a: l18 {
+			regulator-min-microvolt = <1200000>;
+			regulator-max-microvolt = <1264000>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l19a: l19 {
+			regulator-min-microvolt = <1648000>;
+			regulator-max-microvolt = <2952000>;
+		};
+
+		vreg_l20a: l20 {
+			regulator-min-microvolt = <1648000>;
+			regulator-max-microvolt = <2952000>;
+		};
+
+		vreg_l21a: l21 {
+			regulator-min-microvolt = <2600000>;
+			regulator-max-microvolt = <2856000>;
+		};
+
+		vreg_l22a: l22 {
+			regulator-min-microvolt = <2944000>;
+			regulator-max-microvolt = <2950000>;
+			regulator-allow-set-load;
+		};
+
+		vreg_l23a: l23 {
+			regulator-min-microvolt = <3000000>;
+			regulator-max-microvolt = <3400000>;
+		};
+
+		vreg_l24a: l24 {
+			regulator-min-microvolt = <2944000>;
+			regulator-max-microvolt = <2950000>;
+			regulator-allow-set-load;
+		};
+	};
+};
+
+&tlmm {
+	gpio-reserved-ranges = <22 2>, <28 6>;
+};
+
+&ufs_mem_hc {
+	vcc-supply = <&vreg_l24a>;
+	vccq2-supply = <&vreg_l11a>;
+	vcc-max-microamp = <600000>;
+	vccq2-max-microamp = <600000>;
+	vdd-hba-supply = <&vreg_l18a>;
+	status = "okay";
+};
+
+&ufs_mem_phy {
+	vdda-phy-supply = <&vreg_l4a>;
+	vdda-pll-supply = <&vreg_l10a>;
+	status = "okay";
+};
+
+&usb3 {
+	status = "okay";
+};
+
+&usb3_dwc3 {
+	dr_mode = "peripheral";
 };

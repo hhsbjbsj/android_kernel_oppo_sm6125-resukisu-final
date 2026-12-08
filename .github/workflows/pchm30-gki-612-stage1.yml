@@ -72,7 +72,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: pchm30-gki612-${{ matrix.target }}-${{ hashFiles('overlay/kernel/pchm30_612_gki.fragment', 'overlay/kernel/dts/sm6125-oppo-pchm30.dts') }}
+          key: pchm30-gki612-${{ matrix.target }}-${{ hashFiles('overlay/kernel/pchm30_612_gki.fragment') }}
           restore-keys: |
             pchm30-gki612-${{ matrix.target }}-
             pchm30-gki612-

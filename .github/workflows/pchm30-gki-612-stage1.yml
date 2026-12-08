@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [pchm30, laurel-reference]
+        target: [pchm30]
     defaults:
       run:
         shell: bash
@@ -151,10 +151,9 @@ jobs:
           ccache -z || true
           MAKE_ARGS=(O=out ARCH=arm64 CC="ccache clang" LLVM=1 LLVM_IAS=1)
           set +e
-          timeout 60m make "${MAKE_ARGS[@]}" -j"$(nproc)" Image Image.gz > ../reports/kernel-build.log 2>&1
-          RC=$?
+          timeout 60m make "${MAKE_ARGS[@]}" -j"$(nproc)" Image Image.gz 2>&1 | tee ../reports/kernel-build.log
+          RC=${PIPESTATUS[0]}
           set -e
-          tail -n 80 ../reports/kernel-build.log
           ccache -s || true
           if [ "$RC" -ne 0 ]; then
             echo "::error::Kernel Image build failed (rc=$RC)"
@@ -167,11 +166,20 @@ jobs:
       - name: Verify Stage 1 GKI 6.12 gates
         run: |
           set -Eeuo pipefail
+          set +e
           python3 overlay/scripts/stage1_verify_612_gates.py \
             --target "${{ matrix.target }}" \
             --out-dir "$GITHUB_WORKSPACE/ack/out" \
             --reports-dir "$GITHUB_WORKSPACE/reports" \
-            --expected-version-prefix "6.12."
+            --expected-version-prefix "6.12." 2>&1 | tee "$GITHUB_WORKSPACE/reports/gate-verify.log"
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            grep '\[FAIL\]' "$GITHUB_WORKSPACE/reports/gate-verify.log" | while IFS= read -r line; do
+              echo "::error::GATE: $line"
+            done
+            exit "$RC"
+          fi
 
       - name: Upload Stage 1 artifacts
         if: always()

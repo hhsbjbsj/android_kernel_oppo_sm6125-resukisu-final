@@ -38,13 +38,19 @@ def stage_config_fragment(kernel_dir: Path, fragment_src: Path, disable_slow_gki
     text = fragment_src.read_text(encoding="utf-8")
     if disable_slow_gki_opts:
         text += (
-            "\n# --- Stage 1 Fast-Iteration Overrides (re-enable LTO/BTF in final release) ---\n"
+            "\n# --- Stage 1/2 Fast-Iteration Overrides (re-enable LTO/DWARF5/BTF with pahole>=1.27 in Stage 5) ---\n"
             "CONFIG_LTO_NONE=y\n"
             "# CONFIG_LTO_CLANG_THIN is not set\n"
             "# CONFIG_LTO_CLANG_FULL is not set\n"
             "# CONFIG_RUST is not set\n"
             "# CONFIG_CFI_CLANG is not set\n"
             "# CONFIG_SHADOW_CALL_STACK is not set\n"
+            "CONFIG_DEBUG_INFO_NONE=y\n"
+            "# CONFIG_DEBUG_INFO_DWARF5 is not set\n"
+            "# CONFIG_DEBUG_INFO_DWARF4 is not set\n"
+            "# CONFIG_DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT is not set\n"
+            "# CONFIG_DEBUG_INFO_BTF is not set\n"
+            "# CONFIG_PAHOLE_HAS_SPLIT_BTF is not set\n"
         )
     dest.write_text(text, encoding="utf-8")
     print(f"[PASS] Staged config fragment: {dest}")

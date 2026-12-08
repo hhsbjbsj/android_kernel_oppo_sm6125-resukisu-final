@@ -320,16 +320,60 @@
 };
 
 &dispcc {
-	status = "disabled";
+	status = "okay";
 };
 
 &mdss {
-	status = "disabled";
+	status = "okay";
+};
+
+&qupv3_id_0 {
+	status = "okay";
+};
+
+&qupv3_id_1 {
+	status = "okay";
+};
+
+&i2c1 {
+	status = "okay";
+};
+
+&spi2 {
+	status = "okay";
+};
+
+&i2c7 {
+	status = "okay";
+
+	backlight@36 {
+		compatible = "ti,lm3697";
+		reg = <0x36>;
+		enable-gpios = <&pmi632_gpios 6 GPIO_ACTIVE_HIGH>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		led@0 {
+			reg = <0>;
+			led-sources = <0 1 2>;
+			label = "backlight";
+			ti,brightness-mapping-exponential;
+		};
+	};
+};
+
+&sdhc_2 {
+	cd-gpios = <&tlmm 98 GPIO_ACTIVE_HIGH>;
+	vmmc-supply = <&vreg_l22a>;
+	vqmmc-supply = <&vreg_l5a>;
+	no-sdio;
+	no-mmc;
+	status = "okay";
 };
 
 &tlmm {
-	/* OPPO PCHM30 (19021): TZ/XPU-protected QUP SE GPIOs (FP SPI 0..3, SE9 10..13, SE3 14..15, SE8 18..21, SE5 22..25, SE6/SE7 28..33) */
-	gpio-reserved-ranges = <0 4>, <10 4>, <14 2>, <18 4>, <22 4>, <28 6>;
+	/* OPPO PCHM30 (19021): TZ/XPU-protected QUP SE GPIOs (FP SPI 0..3, SE9 10..13, SE3 14..15, SE8 18..21, SE5 22..25, SE6 30..33; SE7 28..29 owned by Linux i2c7) */
+	gpio-reserved-ranges = <0 4>, <10 4>, <14 2>, <18 4>, <22 4>, <30 4>;
 };
 
 &ufs_mem_hc {
@@ -400,10 +444,37 @@
 / {
 	soc@0 {
 		rng: rng@1b53000 {
-			compatible = "qcom,prng-ee";
+			compatible = "qcom,prng";
 			reg = <0x01b53000 0x1000>;
 			clocks = <&gcc GCC_PRNG_AHB_CLK>;
 			clock-names = "core";
+		};
+
+		wifi: wifi@c800000 {
+			compatible = "qcom,wcn3990-wifi";
+			reg = <0x0c800000 0x800000>;
+			reg-names = "membase";
+			memory-region = <&wlan_msa_mem>;
+			interrupts = <GIC_SPI 358 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 359 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 360 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 361 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 362 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 363 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 364 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 365 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 366 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 367 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 368 IRQ_TYPE_LEVEL_HIGH>,
+				     <GIC_SPI 369 IRQ_TYPE_LEVEL_HIGH>;
+			iommus = <&apps_smmu 0x80 0x1>;
+			vdd-0.8-cx-mx-supply = <&vreg_l8a>;
+			vdd-1.8-xo-supply = <&vreg_l16a>;
+			vdd-1.3-rfa-supply = <&vreg_l17a>;
+			vdd-3.3-ch0-supply = <&vreg_l23a>;
+			qcom,msa-fixed-perm;
+			qcom,snoc-host-cap-8bit-quirk;
+			status = "okay";
 		};
 
 		cpufreq_hw: cpufreq@f521000 {

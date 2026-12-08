@@ -37,12 +37,13 @@ WATCHDOG_C = """\
 #include <linux/init.h>
 #include <linux/kernel.h>
 #include <linux/moduleparam.h>
+#include <linux/notifier.h>
 #include <linux/reboot.h>
 #include <linux/workqueue.h>
 
 static unsigned int auto_reboot_sec;
 module_param(auto_reboot_sec, uint, 0644);
-MODULE_PARM_DESC(auto_reboot_sec, "Auto warm-reboot after N seconds for Stage 2 pstore capture (0=off)");
+MODULE_PARM_DESC(auto_reboot_sec, "Auto panic-dump + warm-reboot after N seconds for Stage 2 pstore capture (0=off)");
 
 static struct delayed_work pchm30_reboot_work;
 
@@ -50,17 +51,34 @@ static void pchm30_auto_reboot_fn(struct work_struct *work)
 {
 \tif (!auto_reboot_sec)
 \t\treturn;
-\tpr_emerg("pchm30_stage2_watchdog: %u s elapsed, triggering clean warm-reboot to preserve ramoops!\\n",
-\t\t auto_reboot_sec);
-\tkernel_restart(NULL);
+\tpanic("pchm30_stage2_watchdog: %u s elapsed -> dumping full dmesg-ramoops-0!",
+\t      auto_reboot_sec);
 }
+
+static int pchm30_reboot_notify(struct notifier_block *nb, unsigned long action, void *data)
+{
+\tif (!auto_reboot_sec)
+\t\treturn NOTIFY_DONE;
+\tif (action == SYS_RESTART) {
+\t\tauto_reboot_sec = 0;
+\t\tpanic("pchm30_stage2_watchdog: intercepted userspace reboot (cmd=%s) -> dumping full dmesg-ramoops-0!",
+\t\t      data ? (const char *)data : "NULL");
+\t}
+\treturn NOTIFY_DONE;
+}
+
+static struct notifier_block pchm30_reboot_nb = {
+\t.notifier_call = pchm30_reboot_notify,
+\t.priority = INT_MAX,
+};
 
 static int __init pchm30_stage2_watchdog_init(void)
 {
 \tif (!auto_reboot_sec)
 \t\treturn 0;
-\tpr_info("pchm30_stage2_watchdog: armed for %u seconds (write 0 to disarm)\\n",
+\tpr_info("pchm30_stage2_watchdog: armed for %u seconds + reboot-capture (write 0 to disarm)\\n",
 \t\tauto_reboot_sec);
+\tregister_reboot_notifier(&pchm30_reboot_nb);
 \tINIT_DELAYED_WORK(&pchm30_reboot_work, pchm30_auto_reboot_fn);
 \tschedule_delayed_work(&pchm30_reboot_work, msecs_to_jiffies(auto_reboot_sec * 1000U));
 \treturn 0;

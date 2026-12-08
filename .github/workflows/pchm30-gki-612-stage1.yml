@@ -118,9 +118,9 @@ jobs:
           make "${MAKE_ARGS[@]}" savedefconfig
           cp out/defconfig ../reports/resolved_defconfig
 
-          # Fast pre-compile gate: verify core SM6125/DRM/WLAN symbols are built-in (=y), not =m
+          # Fast pre-compile gate: verify all 21 required SM6125/boot/DRM/WLAN/FS symbols are built-in (=y)
           PRE_FAIL=0
-          for sym in CONFIG_PINCTRL_SM6125 CONFIG_SM_GCC_6125 CONFIG_SM_DISPCC_6125 CONFIG_SM_GPUCC_6125 CONFIG_QCOM_CLK_SMD_RPM CONFIG_DRM_MSM CONFIG_ATH10K_SNOC; do
+          for sym in CONFIG_ARCH_QCOM CONFIG_PINCTRL_SM6125 CONFIG_SM_GCC_6125 CONFIG_SM_DISPCC_6125 CONFIG_SM_GPUCC_6125 CONFIG_QCOM_SMD_RPM CONFIG_QCOM_CLK_SMD_RPM CONFIG_REGULATOR_QCOM_SMD_RPM CONFIG_MMC_SDHCI_MSM CONFIG_SCSI_UFS_QCOM CONFIG_USB_DWC3_QCOM CONFIG_USB_CONFIGFS_F_FS CONFIG_DRM_MSM CONFIG_DRM_SIMPLEDRM CONFIG_ATH10K_SNOC CONFIG_PSTORE_RAM CONFIG_PSTORE_CONSOLE CONFIG_SECURITY_SELINUX_DEVELOP CONFIG_EROFS_FS CONFIG_FUSE_PASSTHROUGH CONFIG_ZRAM_WRITEBACK; do
             if ! grep -qx "${sym}=y" out/.config; then
               got=$(grep -E "^(# )?${sym}[ =]" out/.config || echo "missing")
               echo "::error::PRECHECK: expected ${sym}=y, got: ${got}"

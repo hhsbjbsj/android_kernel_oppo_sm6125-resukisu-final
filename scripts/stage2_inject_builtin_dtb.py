@@ -16,6 +16,7 @@ Why this exists (zero-partition-touch design):
 from __future__ import annotations
 
 import argparse
+import re
 import shutil
 from pathlib import Path
 
@@ -159,37 +160,27 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
         print("[SKIP] pchm30_override_fdt already patched into arch/arm64/kernel/setup.c")
         return
 
-    anchor = "static void __init setup_machine_fdt(phys_addr_t dt_phys)\n{"
-    if anchor not in text:
+    # 1. Insert helper block right before setup_machine_fdt()
+    fn_pat = re.compile(r"(static\s+void\s+__init\s+setup_machine_fdt\s*\([^)]*\)\s*\{)")
+    m_fn = fn_pat.search(text)
+    if not m_fn:
         raise SystemExit("[FATAL] Could not locate setup_machine_fdt() in arch/arm64/kernel/setup.c")
+    text = text[: m_fn.start()] + HELPER_BLOCK + "\n" + text[m_fn.start() :]
 
-    new_fn_head = HELPER_BLOCK + "\n" + anchor + """
-\tvoid *pchm30_dt;"""
-    text = text.replace(anchor, new_fn_head, 1)
+    # 2. Override dt_virt immediately after fixmap_remap_fdt(...) inside setup_machine_fdt()
+    remap_pat = re.compile(r"(void\s+\*dt_virt\s*=\s*fixmap_remap_fdt\([^;]+\);)")
+    m_remap = remap_pat.search(text, m_fn.start() + len(HELPER_BLOCK))
+    if not m_remap:
+        raise SystemExit("[FATAL] Could not locate fixmap_remap_fdt() inside setup_machine_fdt()")
 
-    scan_old = """\tif (dt_virt)
-\t\tmemblock_reserve(dt_phys, size);
-
-\tif (!dt_virt || !early_init_dt_scan(dt_virt)) {"""
-
-    scan_new = """\tpchm30_dt = pchm30_override_fdt(dt_virt);
-\tif (pchm30_dt) {
-\t\tdt_virt = pchm30_dt;
-\t} else if (dt_virt) {
-\t\tmemblock_reserve(dt_phys, size);
-\t}
-
-\tif (!dt_virt || !early_init_dt_scan(dt_virt)) {"""
-
-    if scan_old not in text:
-        raise SystemExit("[FATAL] Could not locate early_init_dt_scan() call in setup_machine_fdt()")
-    text = text.replace(scan_old, scan_new, 1)
-
-    ro_old = "\t/* Early fixups are done, map the FDT as read-only now */\n\tfixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);"
-    ro_new = "\t/* Early fixups are done, map the bootloader FDT as read-only if still active */\n\tif (!pchm30_dt)\n\t\tfixmap_remap_fdt(dt_phys, &size, PAGE_KERNEL_RO);"
-    if ro_old not in text:
-        raise SystemExit("[FATAL] Could not locate PAGE_KERNEL_RO remap in setup_machine_fdt()")
-    text = text.replace(ro_old, ro_new, 1)
+    inject_stmt = (
+        "\n\t{\n"
+        "\t\tvoid *pchm30_dt = pchm30_override_fdt(dt_virt);\n"
+        "\t\tif (pchm30_dt)\n"
+        "\t\t\tdt_virt = pchm30_dt;\n"
+        "\t}\n"
+    )
+    text = text[: m_remap.end()] + inject_stmt + text[m_remap.end() :]
 
     setup_c.write_text(text, encoding="utf-8")
     print(f"[PASS] Injected built-in PCHM30 DTB ({compiled_dtb.stat().st_size} B) + warm-reboot watchdog into arch/arm64/kernel/")

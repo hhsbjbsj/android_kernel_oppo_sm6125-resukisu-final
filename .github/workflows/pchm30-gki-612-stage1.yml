@@ -161,9 +161,18 @@ jobs:
       - name: Inject built-in PCHM30 6.12 DTB and Stage 2 warm-reboot watchdog
         run: |
           set -Eeuo pipefail
+          set +e
           python3 overlay/scripts/stage2_inject_builtin_dtb.py \
             --kernel-dir "$GITHUB_WORKSPACE/ack" \
-            --dtb "$GITHUB_WORKSPACE/ack/out/arch/arm64/boot/dts/qcom/sm6125-oppo-pchm30.dtb"
+            --dtb "$GITHUB_WORKSPACE/ack/out/arch/arm64/boot/dts/qcom/sm6125-oppo-pchm30.dtb" 2>&1 | tee "$GITHUB_WORKSPACE/reports/inject-dtb.log"
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            cat "$GITHUB_WORKSPACE/reports/inject-dtb.log" | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error::INJECT_LOG: $line"
+            done
+            exit "$RC"
+          fi
 
       - name: Compile Android GKI 6.12 Image & Image.gz
         run: |

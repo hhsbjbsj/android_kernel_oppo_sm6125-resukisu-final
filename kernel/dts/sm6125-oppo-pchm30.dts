@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: BSD-3-Clause
+/*
+ * OPPO A11 / A11x (PCHM30, board 19021, pcbVersion 40) — Linux 6.12 Mainline / GKI DTS
+ *
+ * All root IDs and reserved-memory addresses below are verified directly against
+ * the live PCHM30 device snapshot (5b6c7899, /sys/firmware/devicetree/base & /proc/iomem):
+ *   - SoC / PMIC : SM6125 + PM6125@0 + PMI632@2
+ *   - Storage    : SKhynix UFS (4804000.ufshc, H9HQ16AFAMMDAR)
+ *   - USB        : DWC3 (4e00000.ssusb)
+ *   - Display/TP : BOE NT36525B video-mode TDDI (720x1600, aw9962 backlight)
+ *   - Audio PA   : AW87339 + SIA81XX (rst GPIO 113)
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/input/gpio-keys.h>
+#include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include "sm6125.dtsi"
+#include "pm6125.dtsi"
+
+/ {
+	model = "OPPO A11x (PCHM30 / 19021)";
+	compatible = "oppo,pchm30", "qcom,trinket-idp", "qcom,sm6125";
+	chassis-type = "handset";
+
+	/* Live-verified Qualcomm SM6125 + OPPO PCHM30 (19021) ABL matching IDs */
+	qcom,msm-id = <394 0x10000>;
+	qcom,board-id = <34 0>;
+	oppo,dtsi_no = <19021>;
+
+	chosen {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+		stdout-path = "serial0:115200n8";
+
+		/* Early bootloader splash framebuffer (verified cont_splash_region@5c000000) */
+		framebuffer0: framebuffer@5c000000 {
+			compatible = "simple-framebuffer";
+			reg = <0x0 0x5c000000 0x0 (1600 * 720 * 4)>;
+			width = <720>;
+			height = <1600>;
+			stride = <(720 * 4)>;
+			format = "a8r8g8b8";
+		};
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* Live-verified continuous splash framebuffer region */
+		cont_splash_mem: cont-splash@5c000000 {
+			reg = <0x0 0x5c000000 0x0 0xf00000>;
+			no-map;
+		};
+
+		/* Live-verified pstore/ramoops window (0x62000000, 4 MiB) */
+		pstore_mem: ramoops@62000000 {
+			compatible = "ramoops";
+			reg = <0x0 0x62000000 0x0 0x400000>;
+			record-size = <0x40000>;
+			console-size = <0x40000>;
+			ftrace-size = <0x40000>;
+			pmsg-size = <0x200000>;
+			ecc-size = <0>;
+		};
+
+		/* Live-verified OPPO XBL/UEFI kboot log region (avoid RAM collision) */
+		kboot_uboot_logmem: kboot-log@62500000 {
+			reg = <0x0 0x62500000 0x0 0x100000>;
+			no-map;
+		};
+	};
+};

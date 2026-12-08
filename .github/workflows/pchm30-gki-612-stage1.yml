@@ -1,0 +1,176 @@
+name: PCHM30 Android GKI 6.12 Stage 1 Bring-up (Mainline SM6125)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'pchm30-gki-6.12-*'
+    paths:
+      - '.github/workflows/pchm30-gki-612-stage1.yml'
+      - 'kernel/pchm30_612_gki.fragment'
+      - 'kernel/dts/sm6125-oppo-pchm30.dts'
+      - 'scripts/stage1_stage_pchm30_612.py'
+      - 'scripts/stage1_verify_612_gates.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pchm30-gki-612-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ACK_REPO: https://android.googlesource.com/kernel/common
+  ACK_BRANCH: android16-6.12-lts
+
+jobs:
+  build-gki-612:
+    name: GKI 6.12 Stage 1 (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [pchm30, laurel-reference]
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout PCHM30 GKI 6.12 overlay
+        uses: actions/checkout@v4
+        with:
+          path: overlay
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Clone Google ACK android16-6.12-lts (shallow)
+        run: |
+          set -Eeuo pipefail
+          git clone --depth=1 --branch "$ACK_BRANCH" "$ACK_REPO" ack
+          echo "ACK HEAD: $(git -C ack rev-parse HEAD)"
+          echo "ACK kernelversion: $(make -s -C ack kernelversion)"
+
+      - name: Install Clang 18 + LLD 18 + kernel build dependencies
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            clang-18 lld-18 llvm-18 \
+            bc bison flex libssl-dev libelf-dev libncurses-dev \
+            device-tree-compiler dwarves cpio zstd rsync ccache python3
+
+          sudo mkdir -p /opt/clang18/bin
+          for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-size llvm-strip llvm-as; do
+            if command -v "${tool}-18" >/dev/null 2>&1; then
+              sudo ln -sfn "$(command -v "${tool}-18")" "/opt/clang18/bin/${tool}"
+            fi
+          done
+          echo "/opt/clang18/bin" >> "$GITHUB_PATH"
+
+      - name: Setup ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: pchm30-gki612-${{ matrix.target }}-${{ hashFiles('overlay/kernel/pchm30_612_gki.fragment', 'overlay/kernel/dts/sm6125-oppo-pchm30.dts') }}
+          restore-keys: |
+            pchm30-gki612-${{ matrix.target }}-
+            pchm30-gki612-
+
+      - name: Stage PCHM30 6.12 DTS and config fragment
+        run: |
+          set -Eeuo pipefail
+          mkdir -p reports
+          {
+            echo "ACK branch: $ACK_BRANCH"
+            echo "ACK HEAD: $(git -C ack rev-parse HEAD)"
+            echo "Kernel version: $(make -s -C ack kernelversion)"
+            clang --version
+            ld.lld --version
+          } > reports/provenance.txt
+
+          python3 overlay/scripts/stage1_stage_pchm30_612.py \
+            --kernel-dir "$GITHUB_WORKSPACE/ack" \
+            --dts-src "$GITHUB_WORKSPACE/overlay/kernel/dts/sm6125-oppo-pchm30.dts" \
+            --fragment-src "$GITHUB_WORKSPACE/overlay/kernel/pchm30_612_gki.fragment" \
+            --reports-dir "$GITHUB_WORKSPACE/reports" \
+            --fast-bringup
+
+      - name: Resolve GKI 6.12 + db845c + PCHM30 configuration
+        run: |
+          set -Eeuo pipefail
+          cd ack
+          MAKE_ARGS=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1)
+
+          make "${MAKE_ARGS[@]}" gki_defconfig 2>&1 | tee ../reports/configure.log
+
+          FRAGMENTS=()
+          if [ -f arch/arm64/configs/db845c_gki.fragment ]; then
+            FRAGMENTS+=(arch/arm64/configs/db845c_gki.fragment)
+          fi
+          FRAGMENTS+=(arch/arm64/configs/pchm30_612_gki.fragment)
+
+          scripts/kconfig/merge_config.sh -m -O out out/.config "${FRAGMENTS[@]}" 2>&1 | tee -a ../reports/configure.log
+          make "${MAKE_ARGS[@]}" olddefconfig 2>&1 | tee -a ../reports/configure.log
+          cp out/.config ../reports/resolved.config
+          make "${MAKE_ARGS[@]}" savedefconfig
+          cp out/defconfig ../reports/resolved_defconfig
+
+      - name: Compile SM6125 DTB
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -Eeuo pipefail
+          cd ack
+          MAKE_ARGS=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1)
+          if [ "$TARGET" = "pchm30" ]; then
+            DTB_TARGET="qcom/sm6125-oppo-pchm30.dtb"
+          else
+            DTB_TARGET="qcom/sm6125-xiaomi-laurel-sprout.dtb"
+          fi
+          timeout 10m make "${MAKE_ARGS[@]}" -j"$(nproc)" "$DTB_TARGET" 2>&1 | tee ../reports/dtb-build.log
+          test -s "out/arch/arm64/boot/dts/$DTB_TARGET"
+
+      - name: Compile Android GKI 6.12 Image & Image.gz
+        run: |
+          set -Eeuo pipefail
+          cd ack
+          export CCACHE_DIR="$HOME/.ccache"
+          export CCACHE_MAXSIZE="5G"
+          ccache -z || true
+          MAKE_ARGS=(O=out ARCH=arm64 CC="ccache clang" LLVM=1 LLVM_IAS=1)
+          timeout 60m make "${MAKE_ARGS[@]}" -j"$(nproc)" Image Image.gz 2>&1 | tee ../reports/kernel-build.log
+          ccache -s || true
+
+      - name: Verify Stage 1 GKI 6.12 gates
+        run: |
+          set -Eeuo pipefail
+          python3 overlay/scripts/stage1_verify_612_gates.py \
+            --target "${{ matrix.target }}" \
+            --out-dir "$GITHUB_WORKSPACE/ack/out" \
+            --reports-dir "$GITHUB_WORKSPACE/reports" \
+            --expected-version-prefix "6.12."
+
+      - name: Upload Stage 1 artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pchm30-gki612-stage1-${{ matrix.target }}-${{ github.sha }}
+          retention-days: 14
+          if-no-files-found: warn
+          path: |
+            reports/
+            ack/out/.config
+            ack/out/arch/arm64/boot/Image
+            ack/out/arch/arm64/boot/Image.gz
+            ack/out/arch/arm64/boot/dts/qcom/sm6125-*.dtb
+
+      - name: Write Stage 1 summary
+        if: always()
+        run: |
+          {
+            echo "## PCHM30 Android GKI 6.12 Stage 1 (${{ matrix.target }})"
+            echo "- Upstream: \`${ACK_REPO}\` @ \`${ACK_BRANCH}\`"
+            echo "- Toolchain: Clang 18 + LLD 18 (\`LLVM=1 LLVM_IAS=1\`, \`LTO_NONE\` fast-bringup)"
+            echo "- Next: Merge Stage 0 real-device \`ramoops\` & \`simple-framebuffer\` into \`sm6125-oppo-pchm30.dts\` for Stage 2 \`fastboot boot\`."
+          } >> "$GITHUB_STEP_SUMMARY"

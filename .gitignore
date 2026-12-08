@@ -1,0 +1,6 @@
+device_snapshot/
+__pycache__/
+*.pyc
+*.img
+*.zip
+out/

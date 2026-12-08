@@ -30,8 +30,7 @@ jobs:
             -v "$GITHUB_WORKSPACE/out-tools:/out" \
             alpine:3.21 sh -euxc '
               apk add --no-cache git gcc g++ make meson ninja pkgconf \
-                musl-dev linux-headers zstd-dev zstd-static \
-                libnl3-dev libnl3-static
+                musl-dev linux-headers
 
               mkdir -p /src /sysroot/usr/include /sysroot/usr/lib/pkgconfig
               export PKG_CONFIG_PATH=/sysroot/usr/lib/pkgconfig
@@ -62,22 +61,29 @@ jobs:
               done
               gcc -static *.o -L/sysroot/usr/lib -lqrtr -ludev -lpthread -o /out/rmtfs
 
-              # 3. Build tqftpserv (static ARM64 via meson with zstd/lzma disabled for clean static musl)
+              # 3. Build tqftpserv (static ARM64 via meson, zero external compression deps)
               git clone --depth=1 https://github.com/linux-msm/tqftpserv.git /src/tqftpserv
               cd /src/tqftpserv
               meson setup build --prefix=/usr \
                 -Dc_args="-I/sysroot/usr/include" \
-                -Dc_link_args="-static -L/sysroot/usr/lib" \
-                -Dzstd=disabled -Dlzma=disabled
+                -Dc_link_args="-static -L/sysroot/usr/lib"
               ninja -C build
               cp build/tqftpserv /out/tqftpserv
 
               # 4. Build pd-mapper (static ARM64)
               git clone --depth=1 https://github.com/linux-msm/pd-mapper.git /src/pd-mapper
               cd /src/pd-mapper
-              gcc -O2 -static -I/sysroot/usr/include \
-                pd-mapper.c assoc.c json.c servloc.c \
-                -L/sysroot/usr/lib -lqrtr -o /out/pd-mapper
+              if [ -f meson.build ]; then
+                meson setup build --prefix=/usr \
+                  -Dc_args="-I/sysroot/usr/include" \
+                  -Dc_link_args="-static -L/sysroot/usr/lib"
+                ninja -C build
+                cp build/pd-mapper /out/pd-mapper
+              else
+                gcc -O2 -static -I/sysroot/usr/include \
+                  pd-mapper.c assoc.c json.c servloc.c \
+                  -L/sysroot/usr/lib -lqrtr -o /out/pd-mapper
+              fi
 
               for f in /out/*; do
                 strip "$f" || true

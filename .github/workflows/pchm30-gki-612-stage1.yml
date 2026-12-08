@@ -50,6 +50,7 @@ jobs:
           set -Eeuo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config \
             clang-18 lld-18 llvm-18 \
             bc bison flex libssl-dev libelf-dev libncurses-dev \
             device-tree-compiler dwarves cpio zstd rsync ccache python3
@@ -166,5 +167,13 @@ jobs:
             echo "## PCHM30 Android GKI 6.12 Stage 1 (${{ matrix.target }})"
             echo "- Upstream: \`${ACK_REPO}\` @ \`${ACK_BRANCH}\`"
             echo "- Toolchain: Clang 18 + LLD 18 (\`LLVM=1 LLVM_IAS=1\`, \`LTO_NONE\` fast-bringup)"
-            echo "- Next: Merge Stage 0 real-device \`ramoops\` & \`simple-framebuffer\` into \`sm6125-oppo-pchm30.dts\` for Stage 2 \`fastboot boot\`."
+            for logf in reports/dtb-build.log reports/kernel-build.log reports/configure.log; do
+              if [ -f "$logf" ]; then
+                echo ""
+                echo "### Tail of \`$logf\`"
+                echo '```text'
+                tail -n 60 "$logf"
+                echo '```'
+              fi
+            done
           } >> "$GITHUB_STEP_SUMMARY"

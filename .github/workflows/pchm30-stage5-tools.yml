@@ -25,77 +25,97 @@ jobs:
       - name: Build static ARM64 qrtr, rmtfs, pd-mapper, tqftpserv in Alpine 3.21
         run: |
           mkdir -p "$GITHUB_WORKSPACE/out-tools"
+          set +e
           docker run --rm \
             -v "$GITHUB_WORKSPACE/out-tools:/out" \
             alpine:3.21 sh -euxc '
-              apk add --no-cache git gcc g++ make meson ninja pkgconfig \
-                musl-dev linux-headers eudev-dev eudev-static \
-                libnl3-dev libnl3-static zstd-dev zstd-static \
-                iw
+              apk add --no-cache git gcc g++ make meson ninja pkgconf \
+                musl-dev linux-headers zstd-dev zstd-static \
+                libnl3-dev libnl3-static
 
-              mkdir -p /src /sysroot/usr/lib/pkgconfig
+              mkdir -p /src /sysroot/usr/include /sysroot/usr/lib/pkgconfig
               export PKG_CONFIG_PATH=/sysroot/usr/lib/pkgconfig
-              export CFLAGS="-O2 -I/sysroot/usr/include"
-              export LDFLAGS="-L/sysroot/usr/lib"
+
+              # 0. Build static pure-sysfs libudev-zero (works on Android/TWRP with zero udevd!)
+              git clone --depth=1 https://github.com/illiliti/libudev-zero.git /src/libudev-zero
+              cd /src/libudev-zero
+              make CC=gcc PREFIX=/usr libudev.a
+              cp libudev.a /sysroot/usr/lib/
+              cp udev.h /sysroot/usr/include/libudev.h
+              cat > /sysroot/usr/lib/pkgconfig/libudev.pc <<EOF
+prefix=/sysroot/usr
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+Name: libudev
+Description: libudev-zero static
+Version: 250
+Libs: -L\${libdir} -ludev
+Cflags: -I\${includedir}
+EOF
 
               # 1. Build libqrtr + qrtr-ns + qrtr-lookup (static)
               git clone --depth=1 https://github.com/linux-msm/qrtr.git /src/qrtr
               cd /src/qrtr
-              if [ -f meson.build ]; then
-                meson setup build --prefix=/usr --default-library=static -Dc_link_args="-static"
-                ninja -C build
-                DESTDIR=/sysroot ninja -C build install
-                cp build/qrtr-ns build/qrtr-lookup /out/ 2>/dev/null || true
-              else
-                make prefix=/usr LDFLAGS="-static"
-                make prefix=/usr DESTDIR=/sysroot install
-                cp qrtr-ns qrtr-lookup /out/ 2>/dev/null || true
-              fi
-
-              # Ensure libqrtr.a exists for downstream static link
-              find /sysroot /src/qrtr -name "libqrtr*" -ls
+              meson setup build --prefix=/usr --default-library=static -Dc_link_args="-static"
+              ninja -C build
+              DESTDIR=/sysroot ninja -C build install
+              cp build/qrtr-ns build/qrtr-lookup /out/ 2>/dev/null || find build -maxdepth 2 -type f -perm -111 -name "qrtr-*" -exec cp {} /out/ \;
+              # Normalize pkgconfig path for sysroot
+              sed -i "s|^prefix=/usr|prefix=/sysroot/usr|" /sysroot/usr/lib/pkgconfig/qrtr.pc 2>/dev/null || true
 
               # 2. Build rmtfs (static ARM64)
               git clone --depth=1 https://github.com/linux-msm/rmtfs.git /src/rmtfs
               cd /src/rmtfs
-              # Compile directly with static musl + libqrtr + libudev.a
-              make clean || true
-              make \
+              make CC=gcc \
                 CFLAGS="-O2 -Wall -I/sysroot/usr/include" \
                 LDFLAGS="-static -L/sysroot/usr/lib" \
                 LDLIBS="-lqrtr -ludev -lpthread" \
-                rmtfs || \
-              gcc -O2 -static -I/sysroot/usr/include -L/sysroot/usr/lib \
-                rmtfs.c storage.c rproc.c sharedmem.c qmi_rmtfs.c util.c \
-                -lqrtr -ludev -lpthread -o rmtfs
+                rmtfs
               cp rmtfs /out/rmtfs
 
               # 3. Build tqftpserv (static ARM64)
               git clone --depth=1 https://github.com/linux-msm/tqftpserv.git /src/tqftpserv
               cd /src/tqftpserv
               if [ -f meson.build ]; then
-                meson setup build --prefix=/usr -Dc_args="-I/sysroot/usr/include" -Dc_link_args="-static -L/sysroot/usr/lib"
+                meson setup build --prefix=/usr \
+                  -Dc_args="-I/sysroot/usr/include" \
+                  -Dc_link_args="-static -L/sysroot/usr/lib"
                 ninja -C build
                 cp build/tqftpserv /out/tqftpserv
               else
-                make CFLAGS="-O2 -I/sysroot/usr/include" LDFLAGS="-static -L/sysroot/usr/lib" LDLIBS="-lqrtr -lzstd"
+                make CC=gcc \
+                  CFLAGS="-O2 -Wall -I/sysroot/usr/include" \
+                  LDFLAGS="-static -L/sysroot/usr/lib" \
+                  LDLIBS="-lqrtr -lzstd" \
+                  tqftpserv
                 cp tqftpserv /out/tqftpserv
               fi
 
               # 4. Build pd-mapper (static ARM64)
               git clone --depth=1 https://github.com/linux-msm/pd-mapper.git /src/pd-mapper
               cd /src/pd-mapper
-              make CFLAGS="-O2 -I/sysroot/usr/include" LDFLAGS="-static -L/sysroot/usr/lib" LDLIBS="-lqrtr" || \
-              gcc -O2 -static -I/sysroot/usr/include -L/sysroot/usr/lib \
-                pd-mapper.c assoc.c json.c servloc.c -lqrtr -o pd-mapper
+              make CC=gcc \
+                CFLAGS="-O2 -Wall -I/sysroot/usr/include" \
+                LDFLAGS="-static -L/sysroot/usr/lib" \
+                LDLIBS="-lqrtr" \
+                pd-mapper
               cp pd-mapper /out/pd-mapper
 
-              # Verify static ELF binaries
               for f in /out/*; do
                 strip "$f" || true
                 ls -lh "$f"
               done
-            '
+            ' > build-tools.log 2>&1
+          RC=$?
+          set -e
+          cat build-tools.log
+          if [ "$RC" -ne 0 ]; then
+            tail -n 25 build-tools.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error::TOOLS_LOG: $line"
+            done
+            exit "$RC"
+          fi
 
           file out-tools/*
           sha256sum out-tools/* > out-tools/SHA256SUMS.txt

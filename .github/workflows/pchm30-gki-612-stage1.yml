@@ -5,6 +5,9 @@ on:
   push:
     branches:
       - 'pchm30-gki-6.12-*'
+    paths-ignore:
+      - '.github/workflows/pchm30-stage5-*'
+      - 'tools/**'
 
 permissions:
   contents: write

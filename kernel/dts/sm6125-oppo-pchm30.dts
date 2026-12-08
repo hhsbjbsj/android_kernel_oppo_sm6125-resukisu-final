@@ -200,6 +200,7 @@
 			regulator-min-microvolt = <872000>;
 			regulator-max-microvolt = <976000>;
 			regulator-allow-set-load;
+			regulator-always-on;
 		};
 
 		vreg_l5a: l5 {
@@ -216,6 +217,7 @@
 		vreg_l7a: l7 {
 			regulator-min-microvolt = <872000>;
 			regulator-max-microvolt = <976000>;
+			regulator-always-on;
 		};
 
 		vreg_l8a: l8 {
@@ -232,12 +234,14 @@
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1896000>;
 			regulator-allow-set-load;
+			regulator-always-on;
 		};
 
 		vreg_l11a: l11 {
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1952000>;
 			regulator-allow-set-load;
+			regulator-always-on;
 		};
 
 		vreg_l12a: l12 {
@@ -258,6 +262,7 @@
 		vreg_l15a: l15 {
 			regulator-min-microvolt = <3104000>;
 			regulator-max-microvolt = <3232000>;
+			regulator-always-on;
 		};
 
 		vreg_l16a: l16 {
@@ -274,6 +279,7 @@
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1264000>;
 			regulator-allow-set-load;
+			regulator-always-on;
 		};
 
 		vreg_l19a: l19 {
@@ -304,8 +310,9 @@
 
 		vreg_l24a: l24 {
 			regulator-min-microvolt = <2944000>;
-			regulator-max-microvolt = <2950000>;
+			regulator-max-microvolt = <2960000>;
 			regulator-allow-set-load;
+			regulator-always-on;
 		};
 	};
 };
@@ -329,6 +336,15 @@
 	vcc-max-microamp = <600000>;
 	vccq2-max-microamp = <600000>;
 	vdd-hba-supply = <&vreg_l18a>;
+	/* Lock UFS clocks to full nominal/turbo rates: avoids SM6125 50MHz devfreq unsupported freq & link drops */
+	freq-table-hz = <240000000 240000000>,
+			<0 0>,
+			<0 0>,
+			<150000000 150000000>,
+			<0 0>,
+			<0 0>,
+			<0 0>,
+			<300000000 300000000>;
 	status = "okay";
 };
 

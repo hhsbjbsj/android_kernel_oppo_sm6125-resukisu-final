@@ -54,15 +54,13 @@ jobs:
               # Normalize pkgconfig path for sysroot
               sed -i "s|^prefix=/usr|prefix=/sysroot/usr|" /sysroot/usr/lib/pkgconfig/qrtr.pc 2>/dev/null || true
 
-              # 2. Build rmtfs (static ARM64)
+              # 2. Build rmtfs (static ARM64; link .o before -lqrtr -ludev -lpthread!)
               git clone --depth=1 https://github.com/linux-msm/rmtfs.git /src/rmtfs
               cd /src/rmtfs
-              make CC=gcc \
-                CFLAGS="-O2 -Wall -I/sysroot/usr/include" \
-                LDFLAGS="-static -L/sysroot/usr/lib" \
-                LDLIBS="-lqrtr -ludev -lpthread" \
-                rmtfs
-              cp rmtfs /out/rmtfs
+              for f in *.c; do
+                gcc -O2 -Wall -I/sysroot/usr/include -c "$f"
+              done
+              gcc -static *.o -L/sysroot/usr/lib -lqrtr -ludev -lpthread -o /out/rmtfs
 
               # 3. Build tqftpserv (static ARM64)
               git clone --depth=1 https://github.com/linux-msm/tqftpserv.git /src/tqftpserv
@@ -74,23 +72,19 @@ jobs:
                 ninja -C build
                 cp build/tqftpserv /out/tqftpserv
               else
-                make CC=gcc \
-                  CFLAGS="-O2 -Wall -I/sysroot/usr/include" \
-                  LDFLAGS="-static -L/sysroot/usr/lib" \
-                  LDLIBS="-lqrtr -lzstd" \
-                  tqftpserv
-                cp tqftpserv /out/tqftpserv
+                for f in *.c; do
+                  gcc -O2 -Wall -I/sysroot/usr/include -c "$f"
+                done
+                gcc -static *.o -L/sysroot/usr/lib -lqrtr -lzstd -o /out/tqftpserv
               fi
 
               # 4. Build pd-mapper (static ARM64)
               git clone --depth=1 https://github.com/linux-msm/pd-mapper.git /src/pd-mapper
               cd /src/pd-mapper
-              make CC=gcc \
-                CFLAGS="-O2 -Wall -I/sysroot/usr/include" \
-                LDFLAGS="-static -L/sysroot/usr/lib" \
-                LDLIBS="-lqrtr" \
-                pd-mapper
-              cp pd-mapper /out/pd-mapper
+              for f in *.c; do
+                gcc -O2 -Wall -I/sysroot/usr/include -c "$f"
+              done
+              gcc -static *.o -L/sysroot/usr/lib -lqrtr -o /out/pd-mapper
 
               for f in /out/*; do
                 strip "$f" || true

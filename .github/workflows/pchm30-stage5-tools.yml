@@ -62,21 +62,22 @@ jobs:
               done
               gcc -static *.o -L/sysroot/usr/lib -lqrtr -ludev -lpthread -o /out/rmtfs
 
-              # 3. Build tqftpserv (static ARM64; direct gcc compile with musl + libqrtr + zstd)
+              # 3. Build tqftpserv (static ARM64 via meson with zstd/lzma disabled for clean static musl)
               git clone --depth=1 https://github.com/linux-msm/tqftpserv.git /src/tqftpserv
               cd /src/tqftpserv
-              for f in *.c; do
-                gcc -O2 -Wall -I/sysroot/usr/include -c "$f"
-              done
-              gcc -static *.o -L/sysroot/usr/lib -lqrtr -lzstd -o /out/tqftpserv
+              meson setup build --prefix=/usr \
+                -Dc_args="-I/sysroot/usr/include" \
+                -Dc_link_args="-static -L/sysroot/usr/lib" \
+                -Dzstd=disabled -Dlzma=disabled
+              ninja -C build
+              cp build/tqftpserv /out/tqftpserv
 
               # 4. Build pd-mapper (static ARM64)
               git clone --depth=1 https://github.com/linux-msm/pd-mapper.git /src/pd-mapper
               cd /src/pd-mapper
-              for f in *.c; do
-                gcc -O2 -Wall -I/sysroot/usr/include -c "$f"
-              done
-              gcc -static *.o -L/sysroot/usr/lib -lqrtr -o /out/pd-mapper
+              gcc -O2 -static -I/sysroot/usr/include \
+                pd-mapper.c assoc.c json.c servloc.c \
+                -L/sysroot/usr/lib -lqrtr -o /out/pd-mapper
 
               for f in /out/*; do
                 strip "$f" || true
@@ -87,7 +88,7 @@ jobs:
           set -e
           cat build-tools.log
           if [ "$RC" -ne 0 ]; then
-            tail -n 25 build-tools.log | while IFS= read -r line; do
+            tail -n 8 build-tools.log | while IFS= read -r line; do
               [ -n "$line" ] && echo "::error::TOOLS_LOG: $line"
             done
             exit "$RC"

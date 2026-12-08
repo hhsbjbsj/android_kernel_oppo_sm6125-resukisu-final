@@ -283,6 +283,8 @@ static void nvt_set_bld_crc_bank(struct oppo_nt36525b_ts *ts,
 static int nvt_download_firmware(struct oppo_nt36525b_ts *ts, const struct firmware *fw)
 {
 	struct nvt_bin_map *map = NULL;
+	const u8 *fwdata;
+	size_t fwsize;
 	u32 tmp_end, pos, parts, list;
 	u8 info_sec = 0, ovly_info, ovly_sec;
 	u8 buf[18];
@@ -291,14 +293,27 @@ static int nvt_download_firmware(struct oppo_nt36525b_ts *ts, const struct firmw
 	if (!fw || fw->size < 0x40)
 		return -EINVAL;
 
-	tmp_end = nvt_le32(fw->data);
+	fwdata = fw->data;
+	fwsize = fw->size;
+
+	/* Strip OPPO 80-byte "FwUp" firmware container header if present */
+	if (fwsize > 0x50 && memcmp(fwdata, "FwUp", 4) == 0) {
+		u32 payload_len = nvt_le32(&fwdata[0x0c]);
+
+		fwdata += 0x50;
+		fwsize -= 0x50;
+		if (payload_len && payload_len <= fwsize)
+			fwsize = payload_len;
+	}
+
+	tmp_end = nvt_le32(fwdata);
 	pos = 0x30;
-	while (pos < tmp_end && pos + 0x10 <= fw->size) {
+	while (pos < tmp_end && pos + 0x10 <= fwsize) {
 		info_sec++;
 		pos += 0x10;
 	}
-	ovly_info = (fw->data[0x28] & 0x10) >> 4;
-	ovly_sec = ovly_info ? (fw->data[0x28] & 0x0F) : 0;
+	ovly_info = (fwdata[0x28] & 0x10) >> 4;
+	ovly_sec = ovly_info ? (fwdata[0x28] & 0x0F) : 0;
 	parts = 2 + info_sec + ovly_sec;
 
 	map = kcalloc(parts + 1, sizeof(*map), GFP_KERNEL);
@@ -307,33 +322,33 @@ static int nvt_download_firmware(struct oppo_nt36525b_ts *ts, const struct firmw
 
 	for (list = 0; list < parts; list++) {
 		if (list < 2) {
-			map[list].bin_addr = nvt_le32(&fw->data[list * 12]);
-			map[list].sram_addr = nvt_le32(&fw->data[4 + list * 12]);
-			map[list].size = nvt_le32(&fw->data[8 + list * 12]);
-			map[list].crc = nvt_le32(&fw->data[0x18 + list * 4]);
+			map[list].bin_addr = nvt_le32(&fwdata[list * 12]);
+			map[list].sram_addr = nvt_le32(&fwdata[4 + list * 12]);
+			map[list].size = nvt_le32(&fwdata[8 + list * 12]);
+			map[list].crc = nvt_le32(&fwdata[0x18 + list * 4]);
 		} else if (list < 2 + info_sec) {
 			pos = 0x30 + 0x10 * (list - 2);
-			map[list].sram_addr = nvt_le32(&fw->data[pos]);
-			map[list].size = nvt_le32(&fw->data[pos + 4]);
-			map[list].bin_addr = nvt_le32(&fw->data[pos + 8]);
-			map[list].crc = nvt_le32(&fw->data[pos + 12]);
+			map[list].sram_addr = nvt_le32(&fwdata[pos]);
+			map[list].size = nvt_le32(&fwdata[pos + 4]);
+			map[list].bin_addr = nvt_le32(&fwdata[pos + 8]);
+			map[list].crc = nvt_le32(&fwdata[pos + 12]);
 		} else {
 			pos = map[1].bin_addr + 0x10 * (list - 2 - info_sec);
-			if (pos + 16 > fw->size) {
+			if (pos + 16 > fwsize) {
 				ret = -EINVAL;
 				goto out;
 			}
-			map[list].sram_addr = nvt_le32(&fw->data[pos]);
-			map[list].size = nvt_le32(&fw->data[pos + 4]);
-			map[list].bin_addr = nvt_le32(&fw->data[pos + 8]);
-			map[list].crc = nvt_le32(&fw->data[pos + 12]);
+			map[list].sram_addr = nvt_le32(&fwdata[pos]);
+			map[list].size = nvt_le32(&fwdata[pos + 4]);
+			map[list].bin_addr = nvt_le32(&fwdata[pos + 8]);
+			map[list].crc = nvt_le32(&fwdata[pos + 12]);
 		}
 	}
 
 	for (retry = 0; retry < 3; retry++) {
 		nvt_bootloader_reset(ts);
 
-		ret = nvt_write_sram_partitions(ts, map, parts, fw->data, fw->size);
+		ret = nvt_write_sram_partitions(ts, map, parts, fwdata, fwsize);
 		if (ret)
 			continue;
 
@@ -637,6 +652,12 @@ static int oppo_nt36525b_spi_probe(struct spi_device *spi)
 	return 0;
 }
 
+static const struct spi_device_id oppo_nt36525b_spi_id[] = {
+	{ "pchm30-nt36525b-spi", 0 },
+	{ }
+};
+MODULE_DEVICE_TABLE(spi, oppo_nt36525b_spi_id);
+
 static const struct of_device_id oppo_nt36525b_spi_of_match[] = {
 	{ .compatible = "oppo,pchm30-nt36525b-spi" },
 	{ }
@@ -645,6 +666,7 @@ MODULE_DEVICE_TABLE(of, oppo_nt36525b_spi_of_match);
 
 static struct spi_driver oppo_nt36525b_spi_driver = {
 	.probe = oppo_nt36525b_spi_probe,
+	.id_table = oppo_nt36525b_spi_id,
 	.driver = {
 		.name = "touch-oppo-nt36525b-spi",
 		.of_match_table = oppo_nt36525b_spi_of_match,

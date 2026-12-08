@@ -361,6 +361,7 @@ static int oppo_nt36525b_probe(struct mipi_dsi_device *dsi)
 
 	drm_panel_init(&ctx->panel, dev, &oppo_nt36525b_panel_funcs,
 		       DRM_MODE_CONNECTOR_DSI);
+	ctx->panel.prepare_prev_first = true;
 
 	ctx->panel.backlight = devm_backlight_device_register(
 		dev, dev_name(dev), dev, ctx, &oppo_nt36525b_bl_ops, &bl_props);

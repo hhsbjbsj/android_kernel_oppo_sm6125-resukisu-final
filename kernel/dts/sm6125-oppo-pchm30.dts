@@ -150,6 +150,16 @@
 			reg = <0x0 0x78315000 0x0 0x2000>;
 			no-map;
 		};
+
+		/* Dynamic 2 MiB RMTFS shared memory buffer for MPSS modemst1/modemst2/fsg */
+		rmtfs_mem: rmtfs-mem {
+			compatible = "qcom,rmtfs-mem";
+			size = <0x0 0x200000>;
+			alloc-ranges = <0x0 0x40000000 0x0 0xc0000000>;
+			no-map;
+			qcom,client-id = <1>;
+			qcom,vmid = <15>;
+		};
 	};
 };
 
@@ -172,6 +182,14 @@
 &pon_resin {
 	linux,code = <KEY_VOLUMEDOWN>;
 	status = "okay";
+};
+
+&spmi_bus {
+	pmic@3 {
+		vibrator@5700 {
+			status = "okay";
+		};
+	};
 };
 
 &rpm_requests {
@@ -549,6 +567,7 @@
 		remoteproc_adsp: remoteproc@ab00000 {
 			compatible = "qcom,sm6115-adsp-pas";
 			reg = <0x0ab00000 0x100>;
+			firmware-name = "adsp_v1.mdt";
 			interrupts-extended = <&intc GIC_SPI 396 IRQ_TYPE_EDGE_RISING>,
 					      <&adsp_smp2p_in 0 IRQ_TYPE_EDGE_RISING>,
 					      <&adsp_smp2p_in 1 IRQ_TYPE_EDGE_RISING>,

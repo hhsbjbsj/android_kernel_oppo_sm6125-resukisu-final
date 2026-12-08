@@ -7,7 +7,7 @@ on:
       - 'pchm30-gki-6.12-*'
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: pchm30-gki-612-${{ github.ref }}
@@ -158,6 +158,13 @@ jobs:
           fi
           test -s "out/arch/arm64/boot/dts/$DTB_TARGET"
 
+      - name: Inject built-in PCHM30 6.12 DTB and Stage 2 warm-reboot watchdog
+        run: |
+          set -Eeuo pipefail
+          python3 overlay/scripts/stage2_inject_builtin_dtb.py \
+            --kernel-dir "$GITHUB_WORKSPACE/ack" \
+            --dtb "$GITHUB_WORKSPACE/ack/out/arch/arm64/boot/dts/qcom/sm6125-oppo-pchm30.dtb"
+
       - name: Compile Android GKI 6.12 Image & Image.gz
         run: |
           set -Eeuo pipefail
@@ -215,6 +222,33 @@ jobs:
             ack/out/arch/arm64/boot/Image.gz
             ack/out/arch/arm64/boot/Image.gz-dtb
             ack/out/arch/arm64/boot/dts/qcom/sm6125-*.dtb
+
+      - name: Publish rolling pre-release for direct automated download
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          TAG="gki-6.12-stage2-latest"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              ack/out/arch/arm64/boot/Image.gz \
+              ack/out/arch/arm64/boot/Image.gz-dtb \
+              ack/out/arch/arm64/boot/dts/qcom/sm6125-oppo-pchm30.dtb \
+              reports/stage1-612-pchm30-manifest.json \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" \
+              ack/out/arch/arm64/boot/Image.gz \
+              ack/out/arch/arm64/boot/Image.gz-dtb \
+              ack/out/arch/arm64/boot/dts/qcom/sm6125-oppo-pchm30.dtb \
+              reports/stage1-612-pchm30-manifest.json \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --title "PCHM30 GKI 6.12 Stage 2 Rolling Dev Build" \
+              --notes "Automated rolling dev build for Stage 2 fastboot boot testing (built-in 6.12 DTB override + warm-reboot pstore watchdog)."
+          fi
 
       - name: Write Stage 1 summary
         if: always()

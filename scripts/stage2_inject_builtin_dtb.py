@@ -73,7 +73,16 @@ HELPER_BLOCK = """\
 
 extern const u8 pchm30_builtin_dtb_start[];
 extern const u8 pchm30_builtin_dtb_end[];
-static u8 pchm30_fdt_buf[128 * 1024] __initdata __aligned(8);
+/* Must NOT be __initdata: unflatten_device_tree() keeps pointers to property names/values inside this FDT! */
+static u8 pchm30_fdt_buf[128 * 1024] __aligned(8);
+
+static void __init pchm30_rename_fdt_node(void *fdt, const char *path, const char *new_name)
+{
+	int off = fdt_path_offset(fdt, path);
+
+	if (off >= 0)
+		fdt_set_name(fdt, off, new_name);
+}
 
 static void * __init pchm30_override_fdt(const void *abl_fdt)
 {
@@ -128,6 +137,15 @@ static void * __init pchm30_override_fdt(const void *abl_fdt)
 \t\t\t}
 \t\t}
 \t}
+
+\t/* Align mainline SM6125 DT node names to OPPO/Android init.target.rc & fstab paths:
+\t *   /soc@0                       -> /soc
+\t *   /soc/ufs@4804000             -> /soc/ufshc@4804000 (/dev/block/platform/soc/4804000.ufshc)
+\t *   /soc/usb@4ef8800/usb@4e00000 -> /soc/usb@4ef8800/dwc3@4e00000 (/sys/class/udc/4e00000.dwc3)
+\t */
+\tpchm30_rename_fdt_node(pchm30_fdt_buf, "/soc@0/usb@4ef8800/usb@4e00000", "dwc3@4e00000");
+\tpchm30_rename_fdt_node(pchm30_fdt_buf, "/soc@0/ufs@4804000", "ufshc@4804000");
+\tpchm30_rename_fdt_node(pchm30_fdt_buf, "/soc@0", "soc");
 
 \tfdt_pack(pchm30_fdt_buf);
 \treturn pchm30_fdt_buf;
@@ -184,25 +202,6 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
 
     setup_c.write_text(text, encoding="utf-8")
     print(f"[PASS] Injected built-in PCHM30 DTB ({compiled_dtb.stat().st_size} B) + warm-reboot watchdog into arch/arm64/kernel/")
-
-    # 3. Temporary Stage 2 TLMM GPIO access trace so any remaining XPU-protected GPIO pin prints its exact index before reset
-    pinctrl_msm = kernel_dir / "drivers/pinctrl/qcom/pinctrl-msm.c"
-    if pinctrl_msm.is_file():
-        pm_text = pinctrl_msm.read_text(encoding="utf-8")
-        if "pchm30_tlmm: read_ctl" not in pm_text:
-            target_pat = re.compile(
-                r"(msm_gpio_get_direction\s*\([^)]*\)\s*\{.*?g\s*=\s*&pctrl->soc->groups\[offset\];\s*\n)",
-                re.S,
-            )
-            m_pm = target_pat.search(pm_text)
-            if m_pm:
-                pm_text = (
-                    pm_text[: m_pm.end()]
-                    + '\tpr_emerg("pchm30_tlmm: read_ctl gpio=%u\\n", offset);\n'
-                    + pm_text[m_pm.end() :]
-                )
-                pinctrl_msm.write_text(pm_text, encoding="utf-8")
-                print("[PASS] Added Stage 2 TLMM per-GPIO probe trace to drivers/pinctrl/qcom/pinctrl-msm.c")
 
 
 def main() -> None:

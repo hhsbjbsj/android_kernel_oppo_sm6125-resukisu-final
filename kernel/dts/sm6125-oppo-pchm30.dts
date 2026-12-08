@@ -31,6 +31,18 @@
 	qcom,board-id = <34 0>;
 	oppo,dtsi_no = <19021>;
 
+	firmware {
+		android {
+			compatible = "android,firmware";
+			boot_devices = "soc/4804000.ufshc,soc/4744000.sdhci";
+
+			vbmeta {
+				compatible = "android,vbmeta";
+				parts = "vbmeta,boot,dtbo";
+			};
+		};
+	};
+
 	chosen {
 		#address-cells = <2>;
 		#size-cells = <2>;

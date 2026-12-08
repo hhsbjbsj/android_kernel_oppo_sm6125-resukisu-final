@@ -62,21 +62,13 @@ jobs:
               done
               gcc -static *.o -L/sysroot/usr/lib -lqrtr -ludev -lpthread -o /out/rmtfs
 
-              # 3. Build tqftpserv (static ARM64)
+              # 3. Build tqftpserv (static ARM64; direct gcc compile with musl + libqrtr + zstd)
               git clone --depth=1 https://github.com/linux-msm/tqftpserv.git /src/tqftpserv
               cd /src/tqftpserv
-              if [ -f meson.build ]; then
-                meson setup build --prefix=/usr \
-                  -Dc_args="-I/sysroot/usr/include" \
-                  -Dc_link_args="-static -L/sysroot/usr/lib"
-                ninja -C build
-                cp build/tqftpserv /out/tqftpserv
-              else
-                for f in *.c; do
-                  gcc -O2 -Wall -I/sysroot/usr/include -c "$f"
-                done
-                gcc -static *.o -L/sysroot/usr/lib -lqrtr -lzstd -o /out/tqftpserv
-              fi
+              for f in *.c; do
+                gcc -O2 -Wall -I/sysroot/usr/include -c "$f"
+              done
+              gcc -static *.o -L/sysroot/usr/lib -lqrtr -lzstd -o /out/tqftpserv
 
               # 4. Build pd-mapper (static ARM64)
               git clone --depth=1 https://github.com/linux-msm/pd-mapper.git /src/pd-mapper

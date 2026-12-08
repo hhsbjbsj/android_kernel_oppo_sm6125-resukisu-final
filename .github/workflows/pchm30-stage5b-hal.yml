@@ -38,7 +38,7 @@ jobs:
           "$CXX" -std=c++20 -O2 -Wall -Wextra \
             -static-libstdc++ \
             userspace/pchm30_soft_keymint/main.cpp \
-            -lbinder_ndk -llog -ldl \
+            -llog -ldl \
             -o out/stage5b_hal/pchm30_soft_keymint
           file out/stage5b_hal/pchm30_soft_keymint
           readelf -d out/stage5b_hal/pchm30_soft_keymint | grep -E "NEEDED|INTERP" || true

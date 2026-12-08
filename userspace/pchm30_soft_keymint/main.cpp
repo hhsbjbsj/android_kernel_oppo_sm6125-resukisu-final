@@ -2,12 +2,10 @@
 // Pure-software Android 17 KeyMint V5 + SecureClock V1 + SharedSecret V1 + RKP V3
 // HAL service for OPPO PCHM30 (SM6125) on mainline Linux 6.12 (no /dev/qseecom).
 //
-// Reuses the device's own ABI-exact /system/lib64/libkeymint_fake_latest.so via
-// dlopen/dlsym so zero AOSP checkout or proprietary blobs are required.
+// Uses zero private platform headers: loads /system/lib64/libbinder_ndk.so and
+// /system/lib64/libkeymint_fake_latest.so directly via dlopen/dlsym, matching the
+// exact verified AArch64 Bionic ABI of Android 17 (API 37) on this device.
 
-#include <android/binder_interface_utils.h>
-#include <android/binder_manager.h>
-#include <android/binder_process.h>
 #include <android/log.h>
 #include <dlfcn.h>
 
@@ -16,95 +14,124 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
-#include <string>
+#include <new>
 
 #define LOG_TAG "pchm30_soft_keymint"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
+struct AIBinder;
+
 namespace {
 
-// AOSP KeyMint SecurityLevel enum (int32_t):
-// SOFTWARE = 0, TRUSTED_ENVIRONMENT = 1, STRONGBOX = 2
-constexpr int32_t kSecurityLevelTrustedEnvironment = 1;
-
-// Verify ndk::SharedRefBase size matches libkeymint_fake_latest.so (0x50 = 80 bytes
-// on AArch64 Bionic; AndroidSecureClock stores impl_ at offset +0x50).
-static_assert(sizeof(ndk::SharedRefBase) <= 80, "Unexpected SharedRefBase size");
-
-// Opaque dynamic object holder inheriting ndk::ICInterface so SharedRefBase::make
-// initializes mThis cleanly before we placement-construct the real Bn* subclass
-// from libkeymint_fake_latest.so into the same address.
-struct DynamicAidlBridge : public ndk::ICInterface {
-    // Generous zeroed tail storage for AndroidSecureClock (88B), AndroidSharedSecret (88B),
-    // and AndroidRemotelyProvisionedComponentDevice (<= 160B).
-    alignas(16) uint8_t payload[512];
-
-    using CtorFn = void (*)(void* self, const std::shared_ptr<ndk::ICInterface>& keymint);
-
-    DynamicAidlBridge(CtorFn ctor, const std::shared_ptr<ndk::ICInterface>& keymint) {
-        std::memset(payload, 0, sizeof(payload));
-        // Overwrite this (which already has SharedRefBase constructed) via the real
-        // subclass C1 constructor. Note: the subclass C1 constructor calls Bn*::C2(),
-        // which initializes the base SharedRefBase fields (mBinder=null, mutex, mThis=empty)
-        // — so we re-bind mThis right after make() via SharedRefBase::make semantics below!
-        ctor(this, keymint);
+// Matches ndk::SpAIBinder ABI: single AIBinder* with non-trivial destructor so
+// AArch64 passes the return slot via indirect x8 register (verified in
+// android.hardware.security.keymint-V5-ndk.so @ 0x12674: mov x20, x8).
+struct SpAIBinderAbi {
+    AIBinder* ptr = nullptr;
+    ~SpAIBinderAbi() {
+        // Service binders stay registered for the lifetime of this process;
+        // avoid calling AIBinder_decStrong on the stack return temporary only
+        // after AServiceManager_addService() takes its own strong ref.
     }
-
-    // Never invoked because ctor replaces the vptr with the real Bn* vtable.
-    ndk::SpAIBinder asBinder() override { return ndk::SpAIBinder(nullptr); }
-    bool isRemote() override { return false; }
-    binder_status_t dump(int, const char**, uint32_t) override { return STATUS_OK; }
-    ndk::SpAIBinder createBinder() override { return ndk::SpAIBinder(nullptr); }
 };
 
-template <typename CtorFn>
-std::shared_ptr<ndk::ICInterface> makeAndRegister(
-        void* handle,
+// Matches ndk::ICInterface vtable slots:
+//   vt[0] = ~ICInterface() (D1)
+//   vt[1] = ~ICInterface() (D0)
+//   vt[2] = virtual SpAIBinder asBinder()
+struct ICInterfaceAbi {
+    virtual ~ICInterfaceAbi() = default;
+    virtual SpAIBinderAbi asBinder() = 0;
+};
+
+constexpr int32_t kSecurityLevelTrustedEnvironment = 1;
+constexpr size_t kSharedRefBaseMThisOffset = 0x10;
+
+using SetMaxThreadsFn = bool (*)(uint32_t numThreads);
+using JoinThreadPoolFn = void (*)(void);
+using AddServiceFn = int32_t (*)(AIBinder* binder, const char* instance);
+using DecStrongFn = void (*)(AIBinder* binder);
+
+using CreateKmFn = std::shared_ptr<ICInterfaceAbi> (*)(int32_t security_level);
+using CompanionCtorFn = void (*)(void* self, const std::shared_ptr<ICInterfaceAbi>& keymint);
+
+std::shared_ptr<ICInterfaceAbi> createAndRegisterCompanion(
+        void* km_handle,
+        AddServiceFn add_service,
+        DecStrongFn dec_strong,
         const char* ctor_sym,
         const char* service_name,
-        const std::shared_ptr<ndk::ICInterface>& keymint) {
-    auto ctor = reinterpret_cast<CtorFn>(dlsym(handle, ctor_sym));
+        const std::shared_ptr<ICInterfaceAbi>& keymint) {
+    auto ctor = reinterpret_cast<CompanionCtorFn>(dlsym(km_handle, ctor_sym));
     if (!ctor) {
         LOGE("dlsym(%s) failed: %s", ctor_sym, dlerror());
         return nullptr;
     }
-    // SharedRefBase::make<T> constructs T, wraps it in shared_ptr, and THEN sets
-    // t->mThis = thiz AFTER T's constructor returns — so even though ctor() ran
-    // Bn*::C2(), SharedRefBase::make() properly populates mThis right afterward!
-    auto obj = ndk::SharedRefBase::make<DynamicAidlBridge>(ctor, keymint);
-    if (!obj) {
-        LOGE("Failed to allocate %s", service_name);
-        return nullptr;
-    }
-    // Call virtual asBinder() through the real Bn* vtable installed by ctor().
-    auto binder = obj->asBinder();
-    if (!binder.get()) {
+
+    // Allocate generous zero-initialized buffer (AndroidSecureClock/SharedSecret are
+    // 0x58 bytes; AndroidRemotelyProvisionedComponentDevice is <= 0xc0 bytes).
+    void* raw = ::operator new(512);
+    std::memset(raw, 0, 512);
+
+    // Construct the real Bn* implementation in-place (installs real vptr + fields).
+    ctor(raw, keymint);
+
+    // Wrap in shared_ptr (no-op deleter: service lives until process exit) and
+    // initialize SharedRefBase::mThis at verified offset +0x10.
+    std::shared_ptr<ICInterfaceAbi> sp(static_cast<ICInterfaceAbi*>(raw), [](ICInterfaceAbi*) {});
+    new (static_cast<uint8_t*>(raw) + kSharedRefBaseMThisOffset) std::weak_ptr<void>(sp);
+
+    SpAIBinderAbi binder = sp->asBinder();
+    if (!binder.ptr) {
         LOGE("asBinder() returned null for %s", service_name);
         return nullptr;
     }
-    binder_status_t st = AServiceManager_addService(binder.get(), service_name);
-    LOGI("AServiceManager_addService(%s) -> %d", service_name, static_cast<int>(st));
-    return obj;
+
+    int32_t st = add_service(binder.ptr, service_name);
+    LOGI("AServiceManager_addService(%s) -> %d (binder=%p)", service_name, st, binder.ptr);
+    if (dec_strong) {
+        dec_strong(binder.ptr);
+    }
+    return sp;
 }
 
 }  // namespace
 
 int main() {
-    LOGI("Starting PCHM30 pure-software KeyMint V5 service (sizeof(SharedRefBase)=%zu)",
-         sizeof(ndk::SharedRefBase));
+    LOGI("Starting PCHM30 pure-software KeyMint V5 HAL service");
 
-    ABinderProcess_setThreadPoolMaxThreadCount(0);
-
-    void* handle = dlopen("/system/lib64/libkeymint_fake_latest.so", RTLD_NOW | RTLD_GLOBAL);
-    if (!handle) {
-        LOGE("dlopen(/system/lib64/libkeymint_fake_latest.so) failed: %s", dlerror());
+    void* binder_handle = dlopen("/system/lib64/libbinder_ndk.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!binder_handle) {
+        LOGE("dlopen(libbinder_ndk.so) failed: %s", dlerror());
         return 1;
     }
 
-    using CreateKmFn = std::shared_ptr<ndk::ICInterface> (*)(int32_t security_level);
+    auto set_max_threads = reinterpret_cast<SetMaxThreadsFn>(
+            dlsym(binder_handle, "ABinderProcess_setThreadPoolMaxThreadCount"));
+    auto join_pool = reinterpret_cast<JoinThreadPoolFn>(
+            dlsym(binder_handle, "ABinderProcess_joinThreadPool"));
+    auto add_service = reinterpret_cast<AddServiceFn>(
+            dlsym(binder_handle, "AServiceManager_addService"));
+    auto dec_strong = reinterpret_cast<DecStrongFn>(
+            dlsym(binder_handle, "AIBinder_decStrong"));
+
+    if (!set_max_threads || !join_pool || !add_service) {
+        LOGE("Missing libbinder_ndk symbols: set=%p join=%p add=%p",
+             set_max_threads, join_pool, add_service);
+        return 1;
+    }
+
+    set_max_threads(0);
+
+    void* km_handle = dlopen("/system/lib64/libkeymint_fake_latest.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!km_handle) {
+        LOGE("dlopen(libkeymint_fake_latest.so) failed: %s", dlerror());
+        return 1;
+    }
+
     auto create_km = reinterpret_cast<CreateKmFn>(
-            dlsym(handle,
+            dlsym(km_handle,
                   "_ZN4aidl7android8hardware8security7keymint19CreateKeyMintDeviceENS3_13SecurityLevelE"));
     if (!create_km) {
         LOGE("dlsym(CreateKeyMintDevice) failed: %s", dlerror());
@@ -117,34 +144,33 @@ int main() {
         return 1;
     }
 
-    auto km_binder = keymint->asBinder();
-    if (!km_binder.get()) {
+    SpAIBinderAbi km_binder = keymint->asBinder();
+    if (!km_binder.ptr) {
         LOGE("keymint->asBinder() returned null");
         return 1;
     }
 
     const char* km_name = "android.hardware.security.keymint.IKeyMintDevice/default";
-    binder_status_t st = AServiceManager_addService(km_binder.get(), km_name);
-    LOGI("AServiceManager_addService(%s) -> %d", km_name, static_cast<int>(st));
-    if (st != STATUS_OK) {
-        LOGE("KeyMint registration failed (%d); continuing anyway", static_cast<int>(st));
+    int32_t st = add_service(km_binder.ptr, km_name);
+    LOGI("AServiceManager_addService(%s) -> %d (binder=%p)", km_name, st, km_binder.ptr);
+    if (dec_strong) {
+        dec_strong(km_binder.ptr);
     }
 
-    // Register companion SecureClock, SharedSecret, and RKP services if available.
-    auto sc = makeAndRegister<DynamicAidlBridge::CtorFn>(
-            handle,
+    auto sc = createAndRegisterCompanion(
+            km_handle, add_service, dec_strong,
             "_ZN4aidl7android8hardware8security11secureclock18AndroidSecureClockC1ERKNSt3__110shared_ptrINS2_7keymint20AndroidKeyMintDeviceEEE",
             "android.hardware.security.secureclock.ISecureClock/default",
             keymint);
 
-    auto ss = makeAndRegister<DynamicAidlBridge::CtorFn>(
-            handle,
+    auto ss = createAndRegisterCompanion(
+            km_handle, add_service, dec_strong,
             "_ZN4aidl7android8hardware8security12sharedsecret19AndroidSharedSecretC1ERKNSt3__110shared_ptrINS2_7keymint20AndroidKeyMintDeviceEEE",
             "android.hardware.security.sharedsecret.ISharedSecret/default",
             keymint);
 
-    auto rkp = makeAndRegister<DynamicAidlBridge::CtorFn>(
-            handle,
+    auto rkp = createAndRegisterCompanion(
+            km_handle, add_service, dec_strong,
             "_ZN4aidl7android8hardware8security7keymint41AndroidRemotelyProvisionedComponentDeviceC1ERKNSt3__110shared_ptrINS3_20AndroidKeyMintDeviceEEE",
             "android.hardware.security.keymint.IRemotelyProvisionedComponent/default",
             keymint);
@@ -154,6 +180,6 @@ int main() {
     (void)rkp;
 
     LOGI("PCHM30 soft KeyMint V5 ready — joining binder thread pool");
-    ABinderProcess_joinThreadPool();
+    join_pool();
     return 0;
 }

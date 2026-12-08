@@ -105,7 +105,9 @@ jobs:
           make "${MAKE_ARGS[@]}" gki_defconfig 2>&1 | tee ../reports/configure.log
 
           FRAGMENTS=()
-          if [ -f arch/arm64/configs/db845c_gki.fragment ]; then
+          if [ -f arch/arm64/configs/db845c_gki_builtin.fragment ]; then
+            FRAGMENTS+=(arch/arm64/configs/db845c_gki_builtin.fragment)
+          elif [ -f arch/arm64/configs/db845c_gki.fragment ]; then
             FRAGMENTS+=(arch/arm64/configs/db845c_gki.fragment)
           fi
           FRAGMENTS+=(arch/arm64/configs/pchm30_612_gki.fragment)
@@ -115,6 +117,17 @@ jobs:
           cp out/.config ../reports/resolved.config
           make "${MAKE_ARGS[@]}" savedefconfig
           cp out/defconfig ../reports/resolved_defconfig
+
+          # Fast pre-compile gate: verify core SM6125/DRM/WLAN symbols are built-in (=y), not =m
+          PRE_FAIL=0
+          for sym in CONFIG_PINCTRL_SM6125 CONFIG_SM_GCC_6125 CONFIG_SM_DISPCC_6125 CONFIG_SM_GPUCC_6125 CONFIG_QCOM_CLK_SMD_RPM CONFIG_DRM_MSM CONFIG_ATH10K_SNOC; do
+            if ! grep -qx "${sym}=y" out/.config; then
+              got=$(grep -E "^(# )?${sym}[ =]" out/.config || echo "missing")
+              echo "::error::PRECHECK: expected ${sym}=y, got: ${got}"
+              PRE_FAIL=1
+            fi
+          done
+          test "$PRE_FAIL" -eq 0
 
       - name: Compile SM6125 DTB
         env:

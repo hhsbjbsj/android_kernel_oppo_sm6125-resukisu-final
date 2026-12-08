@@ -34,6 +34,20 @@ def stage_dts(kernel_dir: Path, dts_src: Path, reports_dir: Path) -> None:
 
 
 def stage_config_fragment(kernel_dir: Path, fragment_src: Path, disable_slow_gki_opts: bool) -> Path:
+    # Promote db845c_gki.fragment =m -> =y so single-boot.img PCHM30 has no unmet =m parent deps
+    db845c = kernel_dir / "arch/arm64/configs/db845c_gki.fragment"
+    if db845c.is_file():
+        promoted_lines = []
+        promoted_cnt = 0
+        for line in db845c.read_text(encoding="utf-8").splitlines():
+            if re.fullmatch(r"CONFIG_[A-Z0-9_]+=m", line):
+                line = line[:-2] + "=y"
+                promoted_cnt += 1
+            promoted_lines.append(line)
+        db845c_builtin = kernel_dir / "arch/arm64/configs/db845c_gki_builtin.fragment"
+        db845c_builtin.write_text("\n".join(promoted_lines) + "\n", encoding="utf-8")
+        print(f"[PASS] Promoted {promoted_cnt} db845c_gki.fragment entries from =m to =y")
+
     dest = kernel_dir / "arch/arm64/configs/pchm30_612_gki.fragment"
     text = fragment_src.read_text(encoding="utf-8")
     if disable_slow_gki_opts:

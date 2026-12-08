@@ -64,7 +64,7 @@ jobs:
               # 3. Build tqftpserv (static ARM64 via meson, zero external compression deps)
               git clone --depth=1 https://github.com/linux-msm/tqftpserv.git /src/tqftpserv
               cd /src/tqftpserv
-              meson setup build --prefix=/usr \
+              meson setup build --prefix=/usr --prefer-static \
                 -Dc_args="-I/sysroot/usr/include" \
                 -Dc_link_args="-static -L/sysroot/usr/lib"
               ninja -C build

@@ -1,0 +1,60 @@
+name: PCHM30 Stage 5B Android 17 NDK Soft KeyMint V5 HAL
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - pchm30-gki-6.12-stage1
+    paths:
+      - 'userspace/pchm30_soft_keymint/**'
+      - '.github/workflows/pchm30-stage5b-hal.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-soft-keymint:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Locate Android NDK and build pchm30_soft_keymint (ARM64 Bionic)
+        run: |
+          set -euo pipefail
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            NDK="$(ls -d /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          echo "Using NDK: $NDK"
+          CXX="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang++"
+          if [ ! -x "$CXX" ]; then
+            CXX="$(ls "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android"*-clang++ | sort -V | tail -n 1)"
+          fi
+          echo "Using CXX: $CXX"
+          mkdir -p out/stage5b_hal
+          # Link dynamically against system's libbinder_ndk.so / liblog.so / libdl.so
+          # and static libc++ (zero libc++_shared.so dependency on device).
+          "$CXX" -std=c++20 -O2 -Wall -Wextra \
+            -static-libstdc++ \
+            userspace/pchm30_soft_keymint/main.cpp \
+            -lbinder_ndk -llog -ldl \
+            -o out/stage5b_hal/pchm30_soft_keymint
+          file out/stage5b_hal/pchm30_soft_keymint
+          readelf -d out/stage5b_hal/pchm30_soft_keymint | grep -E "NEEDED|INTERP" || true
+          sha256sum out/stage5b_hal/pchm30_soft_keymint > out/stage5b_hal/SHA256SUMS.txt
+          cat out/stage5b_hal/SHA256SUMS.txt
+
+      - name: Publish rolling pre-release gki-6.12-stage5b-hal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="gki-6.12-stage5b-hal"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/stage5b_hal/pchm30_soft_keymint out/stage5b_hal/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" out/stage5b_hal/pchm30_soft_keymint out/stage5b_hal/SHA256SUMS.txt \
+              --prerelease --title "PCHM30 Stage 5B Soft KeyMint V5 HAL (ARM64)" \
+              --notes "Pure-software Android 17 KeyMint V5 / SecureClock / SharedSecret / RKP HAL for PCHM30 on Linux 6.12."
+          fi

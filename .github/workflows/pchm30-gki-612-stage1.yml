@@ -45,23 +45,28 @@ jobs:
           echo "ACK HEAD: $(git -C ack rev-parse HEAD)"
           echo "ACK kernelversion: $(make -s -C ack kernelversion)"
 
-      - name: Install Clang 18 + LLD 18 + kernel build dependencies
+      - name: Install Clang 19 (fallback 18) + LLD + kernel build dependencies
         run: |
           set -Eeuo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config \
-            clang-18 lld-18 llvm-18 \
             bc bison flex libssl-dev libelf-dev libncurses-dev \
             device-tree-compiler dwarves cpio zstd rsync ccache python3
 
-          sudo mkdir -p /opt/clang18/bin
+          CLANG_VER=19
+          if ! sudo apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19; then
+            CLANG_VER=18
+            sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18
+          fi
+
+          sudo mkdir -p /opt/clang-llvm/bin
           for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-size llvm-strip llvm-as; do
-            if command -v "${tool}-18" >/dev/null 2>&1; then
-              sudo ln -sfn "$(command -v "${tool}-18")" "/opt/clang18/bin/${tool}"
+            if command -v "${tool}-${CLANG_VER}" >/dev/null 2>&1; then
+              sudo ln -sfn "$(command -v "${tool}-${CLANG_VER}")" "/opt/clang-llvm/bin/${tool}"
             fi
           done
-          echo "/opt/clang18/bin" >> "$GITHUB_PATH"
+          echo "/opt/clang-llvm/bin" >> "$GITHUB_PATH"
 
       - name: Setup ccache
         uses: actions/cache@v4
@@ -123,7 +128,18 @@ jobs:
           else
             DTB_TARGET="qcom/sm6125-xiaomi-laurel-sprout.dtb"
           fi
-          timeout 10m make "${MAKE_ARGS[@]}" -j"$(nproc)" "$DTB_TARGET" 2>&1 | tee ../reports/dtb-build.log
+          set +e
+          timeout 10m make "${MAKE_ARGS[@]}" -j"$(nproc)" "$DTB_TARGET" > ../reports/dtb-build.log 2>&1
+          RC=$?
+          set -e
+          cat ../reports/dtb-build.log
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::DTB build failed (rc=$RC) for $DTB_TARGET"
+            tail -n 15 ../reports/dtb-build.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error::DTB_LOG: $line"
+            done
+            exit "$RC"
+          fi
           test -s "out/arch/arm64/boot/dts/$DTB_TARGET"
 
       - name: Compile Android GKI 6.12 Image & Image.gz
@@ -134,8 +150,19 @@ jobs:
           export CCACHE_MAXSIZE="5G"
           ccache -z || true
           MAKE_ARGS=(O=out ARCH=arm64 CC="ccache clang" LLVM=1 LLVM_IAS=1)
-          timeout 60m make "${MAKE_ARGS[@]}" -j"$(nproc)" Image Image.gz 2>&1 | tee ../reports/kernel-build.log
+          set +e
+          timeout 60m make "${MAKE_ARGS[@]}" -j"$(nproc)" Image Image.gz > ../reports/kernel-build.log 2>&1
+          RC=$?
+          set -e
+          tail -n 80 ../reports/kernel-build.log
           ccache -s || true
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::Kernel Image build failed (rc=$RC)"
+            tail -n 15 ../reports/kernel-build.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error::KERNEL_LOG: $line"
+            done
+            exit "$RC"
+          fi
 
       - name: Verify Stage 1 GKI 6.12 gates
         run: |

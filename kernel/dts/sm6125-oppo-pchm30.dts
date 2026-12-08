@@ -387,6 +387,16 @@
 
 &spi2 {
 	status = "okay";
+
+	touchscreen@0 {
+		compatible = "oppo,pchm30-nt36525b-spi";
+		reg = <0>;
+		spi-max-frequency = <12000000>;
+		interrupt-parent = <&tlmm>;
+		interrupts = <88 IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&tlmm 87 GPIO_ACTIVE_LOW>;
+		firmware-name = "tp/19021/FW_NF_NT36525B_BOE.bin";
+	};
 };
 
 &i2c7 {

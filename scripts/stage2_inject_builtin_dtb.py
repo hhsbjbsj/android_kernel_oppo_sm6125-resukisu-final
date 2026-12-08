@@ -159,10 +159,12 @@ static void * __init pchm30_override_fdt(const void *abl_fdt)
 \t/* Align mainline SM6125 DT node names to OPPO/Android init.target.rc & fstab paths:
 \t *   /soc@0                       -> /soc
 \t *   /soc/ufs@4804000             -> /soc/ufshc@4804000 (/dev/block/platform/soc/4804000.ufshc)
+\t *   /soc/mmc@4784000             -> /soc/sdhci@4784000 (/devices/platform/soc/4784000.sdhci)
 \t *   /soc/usb@4ef8800/usb@4e00000 -> /soc/usb@4ef8800/dwc3@4e00000 (/sys/class/udc/4e00000.dwc3)
 \t */
 \tpchm30_rename_fdt_node(pchm30_fdt_buf, "/soc@0/usb@4ef8800/usb@4e00000", "dwc3@4e00000");
 \tpchm30_rename_fdt_node(pchm30_fdt_buf, "/soc@0/ufs@4804000", "ufshc@4804000");
+\tpchm30_rename_fdt_node(pchm30_fdt_buf, "/soc@0/mmc@4784000", "sdhci@4784000");
 \tpchm30_rename_fdt_node(pchm30_fdt_buf, "/soc@0", "soc");
 
 \tfdt_pack(pchm30_fdt_buf);
@@ -254,6 +256,20 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                 encoding="utf-8",
             )
         print("[PASS] Staged drivers/gpu/drm/panel/panel-oppo-nt36525b-boe.c (built-in via CONFIG_DRM_MSM_DSI=y)")
+
+    # 4b. Stage native Novatek NT36525B SPI NoFlash touch driver (compiled via CONFIG_TOUCHSCREEN_NOVATEK_NVT_TS=y -> zero Kconfig/ccache churn!)
+    touch_src = repo_root / "kernel/drivers/touch-oppo-nt36525b-spi.c"
+    if touch_src.is_file():
+        touch_dir = kernel_dir / "drivers/input/touchscreen"
+        shutil.copy2(touch_src, touch_dir / "touch-oppo-nt36525b-spi.c")
+        tmk = touch_dir / "Makefile"
+        tmk_text = tmk.read_text(encoding="utf-8")
+        if "touch-oppo-nt36525b-spi.o" not in tmk_text:
+            tmk.write_text(
+                tmk_text.rstrip() + "\nobj-$(CONFIG_TOUCHSCREEN_NOVATEK_NVT_TS) += touch-oppo-nt36525b-spi.o\n",
+                encoding="utf-8",
+            )
+        print("[PASS] Staged drivers/input/touchscreen/touch-oppo-nt36525b-spi.c (built-in via CONFIG_TOUCHSCREEN_NOVATEK_NVT_TS=y)")
 
     # 5. Guard SM6125 OSM LUT row 0 (300MHz GPLL0/2) against 0 kHz -> unblocks Gold cluster CPU4..7 policy4!
     cpufreq_c = kernel_dir / "drivers/cpufreq/qcom-cpufreq-hw.c"

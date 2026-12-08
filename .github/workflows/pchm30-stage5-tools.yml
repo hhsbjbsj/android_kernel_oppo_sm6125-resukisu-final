@@ -42,17 +42,7 @@ jobs:
               make CC=gcc PREFIX=/usr libudev.a
               cp libudev.a /sysroot/usr/lib/
               cp udev.h /sysroot/usr/include/libudev.h
-              cat > /sysroot/usr/lib/pkgconfig/libudev.pc <<EOF
-prefix=/sysroot/usr
-exec_prefix=\${prefix}
-libdir=\${exec_prefix}/lib
-includedir=\${prefix}/include
-Name: libudev
-Description: libudev-zero static
-Version: 250
-Libs: -L\${libdir} -ludev
-Cflags: -I\${includedir}
-EOF
+              printf "prefix=/sysroot/usr\nexec_prefix=\${prefix}\nlibdir=\${exec_prefix}/lib\nincludedir=\${prefix}/include\nName: libudev\nDescription: libudev-zero static\nVersion: 250\nLibs: -L\${libdir} -ludev\nCflags: -I\${includedir}\n" > /sysroot/usr/lib/pkgconfig/libudev.pc
 
               # 1. Build libqrtr + qrtr-ns + qrtr-lookup (static)
               git clone --depth=1 https://github.com/linux-msm/qrtr.git /src/qrtr

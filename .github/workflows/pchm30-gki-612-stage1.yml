@@ -51,7 +51,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential pkg-config \
-            bc bison flex libssl-dev libelf-dev libncurses-dev \
+            bc bison flex libssl-dev libelf-dev libdw-dev zlib1g-dev libncurses-dev \
             device-tree-compiler dwarves cpio zstd rsync ccache python3
 
           CLANG_VER=19

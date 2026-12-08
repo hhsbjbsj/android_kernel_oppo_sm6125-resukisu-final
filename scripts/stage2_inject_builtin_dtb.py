@@ -240,6 +240,38 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             ufs_qcom.write_text(uq_text, encoding="utf-8")
             print("[PASS] Patched ufs_qcom_set_caps() in drivers/ufs/host/ufs-qcom.c for PCHM30 UFS stability")
 
+    # 4. Stage native BOE NT36525B 3-lane DSI panel driver (compiled via CONFIG_DRM_MSM_DSI=y -> zero Kconfig/ccache churn!)
+    repo_root = Path(__file__).resolve().parent.parent
+    panel_src = repo_root / "kernel/drivers/panel-oppo-nt36525b-boe.c"
+    if panel_src.is_file():
+        panel_dir = kernel_dir / "drivers/gpu/drm/panel"
+        shutil.copy2(panel_src, panel_dir / "panel-oppo-nt36525b-boe.c")
+        pmk = panel_dir / "Makefile"
+        pmk_text = pmk.read_text(encoding="utf-8")
+        if "panel-oppo-nt36525b-boe.o" not in pmk_text:
+            pmk.write_text(
+                pmk_text.rstrip() + "\nobj-$(CONFIG_DRM_MSM_DSI) += panel-oppo-nt36525b-boe.o\n",
+                encoding="utf-8",
+            )
+        print("[PASS] Staged drivers/gpu/drm/panel/panel-oppo-nt36525b-boe.c (built-in via CONFIG_DRM_MSM_DSI=y)")
+
+    # 5. Guard SM6125 OSM LUT row 0 (300MHz GPLL0/2) against 0 kHz -> unblocks Gold cluster CPU4..7 policy4!
+    cpufreq_c = kernel_dir / "drivers/cpufreq/qcom-cpufreq-hw.c"
+    if cpufreq_c.is_file():
+        cf_text = cpufreq_c.read_text(encoding="utf-8")
+        if "oppo,pchm30" not in cf_text:
+            target = "\t\tif (src)\n\t\t\tfreq = xo_rate * lval / 1000;\n\t\telse\n\t\t\tfreq = cpu_hw_rate / 1000;\n"
+            if target not in cf_text:
+                raise SystemExit("[FATAL] Could not locate freq calculation in drivers/cpufreq/qcom-cpufreq-hw.c")
+            replacement = (
+                target
+                + '\t\tif (!freq && of_machine_is_compatible("oppo,pchm30"))\n'
+                + "\t\t\tfreq = cpu_hw_rate ? (cpu_hw_rate / 1000) : 300000;\n"
+            )
+            cf_text = cf_text.replace(target, replacement, 1)
+            cpufreq_c.write_text(cf_text, encoding="utf-8")
+            print("[PASS] Patched qcom-cpufreq-hw.c LUT row-0 300MHz guard for PCHM30 Gold cluster CPU4..7")
+
 
 def main() -> None:
     ap = argparse.ArgumentParser()

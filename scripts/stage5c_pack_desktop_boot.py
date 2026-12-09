@@ -223,8 +223,28 @@ service pchm30_qcom_daemons /system/bin/sh /debug_ramdisk/hal612/start_qcom_daem
 
 SETUP_FW_EARLY_SH = """\
 #!/system/bin/sh
-# Stage GPU (a630_sqe.fw, a610_zap.*) & Touch (FW_NF_NT36525B_BOE.bin) firmware symlinks
-# BEFORE allocator / SurfaceFlinger / Turnip opens /dev/dri/renderD128!
+# 1. Mount RAM-only OverlayFS over /vendor/lib64/hw & /vendor/lib/hw AFTER switch_root
+#    so mapper.pchm30.so and Turnip vulkan.adreno.so appear natively in /vendor/lib[64]/hw/!
+mkdir -p /debug_ramdisk/ovl64/upper /debug_ramdisk/ovl64/work \
+         /debug_ramdisk/ovl32/upper /debug_ramdisk/ovl32/work 2>/dev/null
+if [ -f /debug_ramdisk/hal612/stage5c_mapper64.so ]; then
+    cp /debug_ramdisk/hal612/stage5c_mapper64.so /debug_ramdisk/ovl64/upper/mapper.pchm30.so
+    chmod 0755 /debug_ramdisk/ovl64/upper/mapper.pchm30.so
+fi
+if [ -f /debug_ramdisk/hal612/stage5c_vulkan64.so ]; then
+    cp /debug_ramdisk/hal612/stage5c_vulkan64.so /debug_ramdisk/ovl64/upper/vulkan.adreno.so
+    chmod 0755 /debug_ramdisk/ovl64/upper/vulkan.adreno.so
+fi
+if [ -f /debug_ramdisk/hal612/stage5c_mapper32.so ]; then
+    cp /debug_ramdisk/hal612/stage5c_mapper32.so /debug_ramdisk/ovl32/upper/mapper.pchm30.so
+    chmod 0755 /debug_ramdisk/ovl32/upper/mapper.pchm30.so
+fi
+mount -t overlay overlay -o lowerdir=/vendor/lib64/hw,upperdir=/debug_ramdisk/ovl64/upper,workdir=/debug_ramdisk/ovl64/work /vendor/lib64/hw 2>/dev/kmsg
+mount -t overlay overlay -o lowerdir=/vendor/lib/hw,upperdir=/debug_ramdisk/ovl32/upper,workdir=/debug_ramdisk/ovl32/work /vendor/lib/hw 2>/dev/kmsg
+echo "[pchm30_setup_fw_early] overlay64/32 mounted: $(ls /vendor/lib64/hw/mapper.pchm30.so /vendor/lib64/hw/vulkan.adreno.so 2>&1)" > /dev/kmsg
+
+# 2. Stage GPU (a630_sqe.fw, a610_zap.*) & Touch (FW_NF_NT36525B_BOE.bin) firmware symlinks
+#    BEFORE allocator / SurfaceFlinger / Turnip opens /dev/dri/renderD128!
 mkdir -p /dev/fw612/qcom /dev/fw612/tp/19021 /dev/fw612/ath10k/WCN3990/hw1.0 2>/dev/null
 for f in /vendor/firmware/*; do
     [ -e "$f" ] || continue
@@ -389,13 +409,12 @@ def main() -> None:
     add_file("hal612/bind_mounts.txt", BIND_MOUNTS_TXT, 0o100644)
     add_file("hal612/adb_keys", args.adbkey_pub.read_bytes(), 0o100644)
 
-    # Open-source Mesa Turnip (ARM64 + ARM32)
-    add_file("hal612/vulkan.adreno.arm64.so", (args.mesa_dir / "vulkan.adreno.arm64.so").read_bytes(), 0o100755)
-    add_file("hal612/vulkan.adreno.arm32.so", (args.mesa_dir / "vulkan.adreno.arm32.so").read_bytes(), 0o100755)
-
-    # Open-source DRM Gralloc5 (AIMapper V5 ARM64+ARM32 + IAllocator V2) & Atomic KMS HWC3 (IComposer3 V4)
-    add_file("hal612/mapper.pchm30.arm64.so", (args.gfx_hal_dir / "mapper.pchm30.arm64.so").read_bytes(), 0o100755)
-    add_file("hal612/mapper.pchm30.arm32.so", (args.gfx_hal_dir / "mapper.pchm30.arm32.so").read_bytes(), 0o100755)
+    # Open-source Mesa Turnip (ARM64) & DRM Gralloc5 (AIMapper V5 ARM64+ARM32)
+    # Named stage5c_* so init.c does NOT mount overlayfs before switch_root (MS_MOVE);
+    # setup_fw_early.sh mounts /vendor/lib[64]/hw overlayfs cleanly right after switch_root!
+    add_file("hal612/stage5c_vulkan64.so", (args.mesa_dir / "vulkan.adreno.arm64.so").read_bytes(), 0o100755)
+    add_file("hal612/stage5c_mapper64.so", (args.gfx_hal_dir / "mapper.pchm30.arm64.so").read_bytes(), 0o100755)
+    add_file("hal612/stage5c_mapper32.so", (args.gfx_hal_dir / "mapper.pchm30.arm32.so").read_bytes(), 0o100755)
     add_file("hal612/pchm30_drm_allocator", (args.gfx_hal_dir / "pchm30_drm_allocator").read_bytes(), 0o100755)
     add_file("hal612/pchm30_drm_hwc3", (args.gfx_hal_dir / "pchm30_drm_hwc3").read_bytes(), 0o100755)
 
@@ -406,13 +425,14 @@ def main() -> None:
         add_file(f"hal612/{fw}", (args.wcn3990_fw_dir / fw).read_bytes(), 0o100644)
 
     new_cpio = build_cpio_newc(entries)
-    new_ramdisk = gzip.compress(new_cpio, compresslevel=6)
+    new_ramdisk = gzip.compress(new_cpio, compresslevel=9)
     new_kernel = args.kernel_gz_dtb.read_bytes()
 
-    cmd = base_cmd
-    for drop in ("androidboot.selinux=enforcing", "skip_initramfs"):
-        cmd = re.sub(rf"(^|\s){re.escape(drop)}(?=\s|$)", " ", cmd)
-    cmd = " ".join((cmd + " " + args.extra_cmdline).split())
+    cmd_parts = [p for p in base_cmd.split() if not p.startswith("androidboot.selinux=") and p != "skip_initramfs"]
+    for tok in args.extra_cmdline.split():
+        if tok not in cmd_parts:
+            cmd_parts.append(tok)
+    cmd = " ".join(cmd_parts)
     cmd_b = cmd.encode("ascii")
     if len(cmd_b) > 511 + 1023:
         raise SystemExit(f"[FATAL] cmdline too long: {len(cmd_b)}")
@@ -423,8 +443,9 @@ def main() -> None:
     for blob, sz in ((new_kernel, len(new_kernel)), (new_ramdisk, len(new_ramdisk)), (second, len(second))):
         sha.update(blob)
         sha.update(struct.pack("<I", sz))
-    sha.update(rec_dtbo)
-    sha.update(struct.pack("<I", len(rec_dtbo)))
+    if len(rec_dtbo) > 0:
+        sha.update(rec_dtbo)
+        sha.update(struct.pack("<I", len(rec_dtbo)))
     digest = sha.digest().ljust(32, b"\x00")
 
     new_k_off = page_size

@@ -27,7 +27,25 @@ jobs:
           sudo apt-get install -y -qq meson ninja-build pkg-config
 
       - name: Build AIMapper V5 (ARM64+ARM32), IAllocator V2 & Atomic KMS IComposer3 V4
-        run: bash scripts/build_stage5c_gfx_hal.sh
+        run: |
+          set -o pipefail
+          bash scripts/build_stage5c_gfx_hal.sh 2>&1 | tee /tmp/stage5c_gfx_build.log
+
+      - name: Upload build failure log to release
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="gki-6.12-stage5c-gfx-hal"
+          tail -n 250 /tmp/stage5c_gfx_build.log > /tmp/stage5c_gfx_fail.log || true
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" /tmp/stage5c_gfx_fail.log --clobber
+          else
+            gh release create "$TAG" /tmp/stage5c_gfx_fail.log \
+              --prerelease --title "PCHM30 Stage 5C Open-Source DRM Gralloc5 & HWC3 HALs" \
+              --notes "Rolling build release (includes failure diagnostics if build failed)."
+          fi
 
       - name: Publish rolling pre-release gki-6.12-stage5c-gfx-hal
         env:

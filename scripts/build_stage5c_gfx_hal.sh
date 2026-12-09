@@ -102,7 +102,13 @@ run_aidl_pkg() {
 }
 
 run_aidl_pkg "$WORK/aidl_root/android/hardware/common" 2
-run_aidl_pkg "$WORK/aidl_root/android/hardware/drm" 1
+"$AIDL" --lang=ndk --stability=vintf --structured --min_sdk_version="$API" \
+  --version=1 \
+  -h "$WORK/aidl_gen/include" \
+  -o "$WORK/aidl_gen/src" \
+  -I "$WORK/aidl_root" \
+  "$WORK/aidl_root/android/hardware/drm/HdcpLevel.aidl" \
+  "$WORK/aidl_root/android/hardware/drm/HdcpLevels.aidl"
 run_aidl_pkg "$WORK/aidl_root/android/hardware/graphics/common" 6
 run_aidl_pkg "$WORK/aidl_root/android/hardware/graphics/allocator" 2
 run_aidl_pkg "$WORK/aidl_root/android/hardware/graphics/composer3" 4

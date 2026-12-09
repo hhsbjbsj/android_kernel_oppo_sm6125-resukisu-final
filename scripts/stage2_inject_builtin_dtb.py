@@ -476,6 +476,35 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             vfe_c.write_text(v_text, encoding="utf-8")
             print("[PASS] Patched drivers/media/platform/qcom/camss/camss-vfe.c vfe_put() GDSC order")
 
+    # 4c9. Prevent SM6125 Camera NoC/SMMU TBU bus-hang hard reset when CAMSS GDSCs collapse on close(/dev/video0):
+    #      keep camss_top_gdsc / camss_vfe0_gdsc / camss_vfe1_gdsc out of hard collapse (clocks & sensor power still gate off).
+    gcc_c = kernel_dir / "drivers/clk/qcom/gcc-sm6125.c"
+    if gcc_c.is_file():
+        g_text = gcc_c.read_text(encoding="utf-8")
+        if "pchm30_camss_gdsc_keep" not in g_text:
+            for gname in ("camss_vfe0_gdsc", "camss_vfe1_gdsc", "camss_top_gdsc"):
+                old_g = (
+                    f"\t.pd = {{\n"
+                    f"\t\t.name = \"{gname}\",\n"
+                    f"\t}},\n"
+                    f"\t.pwrsts = PWRSTS_OFF_ON,\n"
+                    f"}};"
+                )
+                new_g = (
+                    f"\t/* pchm30_camss_gdsc_keep */\n"
+                    f"\t.pd = {{\n"
+                    f"\t\t.name = \"{gname}\",\n"
+                    f"\t}},\n"
+                    f"\t.pwrsts = PWRSTS_OFF_ON,\n"
+                    f"\t.flags = ALWAYS_ON,\n"
+                    f"}};"
+                )
+                if old_g not in g_text:
+                    raise SystemExit(f"[FATAL] Could not locate {gname} in drivers/clk/qcom/gcc-sm6125.c")
+                g_text = g_text.replace(old_g, new_g, 1)
+            gcc_c.write_text(g_text, encoding="utf-8")
+            print("[PASS] Patched drivers/clk/qcom/gcc-sm6125.c CAMSS GDSCs (ALWAYS_ON to prevent NoC collapse reset)")
+
     # 4d. Allow Android 17 wificond NL80211_CMD_TRIGGER_SCAN on WCN3990 ath10k_snoc:
     #     gracefully strip NL80211_SCAN_FLAG_RANDOM_ADDR when wiphy lacks random-MAC scan feature instead of -EOPNOTSUPP (95)!
     nl80211_c = kernel_dir / "net/wireless/nl80211.c"

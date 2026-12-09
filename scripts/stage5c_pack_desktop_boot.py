@@ -256,6 +256,39 @@ service pchm30_qcom_daemons /system/bin/sh /dev/hal612/start_qcom_daemons.sh
 
 SETUP_FW_EARLY_SH = """\
 #!/system/bin/sh
+# 0. Mount a 1.5GB sparse pure-RAM ext4 loopback filesystem over /data (ZERO partition writes!)
+#    User's real userdata partition is NEVER opened or touched. Real ext4 gives Android 17
+#    full user_xattr (user.serial so UserDataPreparer never wipes /data/user_de/0),
+#    fs-verity, SELinux xattrs, and installd inode tracking — all strictly in RAM!
+mkdir -p /dev/ramdata_backing /dev/block 2>/dev/null
+chmod 0755 /dev/ramdata_backing /dev/block 2>/dev/null
+if mount -t tmpfs -o mode=0755,size=1600M tmpfs /dev/ramdata_backing 2>/dev/kmsg; then
+    truncate -s 1536M /dev/ramdata_backing/data.img
+    /system/bin/mke2fs -t ext4 -b 4096 -I 256 -O verity -F -q /dev/ramdata_backing/data.img 2>/dev/kmsg || \
+        /system/bin/mke2fs -t ext4 -b 4096 -I 256 -F -q /dev/ramdata_backing/data.img 2>/dev/kmsg
+    [ -e /dev/loop-control ] || mknod /dev/loop-control c 10 237 2>/dev/null
+    [ -e /dev/block/loop63 ] || mknod /dev/block/loop63 b 7 63 2>/dev/null
+    RAM_DATA_OK=0
+    if losetup /dev/block/loop63 /dev/ramdata_backing/data.img 2>/dev/kmsg && \
+       mount -t ext4 -o rw,noatime /dev/block/loop63 /data 2>/dev/kmsg; then
+        RAM_DATA_OK=1
+    elif mount -t ext4 -o loop,rw,noatime /dev/ramdata_backing/data.img /data 2>/dev/kmsg; then
+        RAM_DATA_OK=1
+    fi
+    if [ "$RAM_DATA_OK" = "1" ]; then
+        chmod 0771 /data
+        chown 1000:1000 /data
+        mkdir -p /data/misc/adb /data/local/tmp /data/misc/profiles/cur/0 /data/misc/profiles/ref
+        chmod 0750 /data/misc/adb
+        cp /dev/hal612/adb_keys /data/misc/adb/adb_keys 2>/dev/null
+        chmod 0640 /data/misc/adb/adb_keys
+        chown 1000:2000 /data/misc/adb /data/misc/adb/adb_keys
+        echo "[pchm30_setup_fw_early] Pure-RAM ext4 /data (1.5G sparse, verity+xattr) mounted OK!" > /dev/kmsg
+    else
+        echo "[pchm30_setup_fw_early] WARN: RAM ext4 mount failed, keeping tmpfs /data" > /dev/kmsg
+    fi
+fi
+
 # 1. Mount RAM-only OverlayFS over /vendor/lib64/hw & /vendor/lib/hw AFTER switch_root
 #    so mapper.pchm30.so and Turnip vulkan.adreno.so appear natively in /vendor/lib[64]/hw/!
 mkdir -p /dev/ovl64/upper /dev/ovl64/work \
@@ -306,11 +339,11 @@ FIX_RAM_DATA_SH = """\
 #!/system/bin/sh
 # On pure-RAM tmpfs /data, FBE vold init_user0 skips creating *_de/0 and *_ce/0
 # and init.rc leaves parent dirs 0511/0550. Create them cleanly BEFORE installd & PackageManager!
-for p in /data/user /data/user_de /data/system_de /data/system_ce /data/misc_de /data/misc_ce /data/vendor_de /data/vendor_ce; do
+for p in /data/user /data/user_de /data/system_de /data/system_ce /data/misc_de /data/misc_ce /data/vendor_de /data/vendor_ce /data/misc/profiles /data/misc/profiles/cur; do
     mkdir -p "$p" 2>/dev/null
     chmod 0711 "$p" 2>/dev/null
 done
-for d in /data/data /data/user/0 /data/user_de/0 /data/system_de/0 /data/system_ce/0 /data/misc_de/0 /data/misc_ce/0 /data/vendor_de/0 /data/vendor_ce/0; do
+for d in /data/data /data/user/0 /data/user_de/0 /data/system_de/0 /data/system_ce/0 /data/misc_de/0 /data/misc_ce/0 /data/vendor_de/0 /data/vendor_ce/0 /data/misc/profiles/cur/0 /data/misc/profiles/ref; do
     mkdir -p "$d" 2>/dev/null
     chown 1000:1000 "$d" 2>/dev/null
     chmod 0771 "$d" 2>/dev/null

@@ -1218,8 +1218,9 @@
 					reg = <0x22>;
 					pinctrl-names = "default";
 					pinctrl-0 = <&cam_mclk1_active &cam_rear2_reset_active &cam_mipi_mux_active>;
-					clocks = <&gcc GCC_CAMSS_MCLK1_CLK>;
-					assigned-clocks = <&gcc GCC_CAMSS_MCLK1_CLK_SRC>;
+					/* SM6125 hardware MCLK map (verified from stock-dtbo): GPIO34=MCLK0, GPIO35=MCLK1, GPIO36=MCLK2, GPIO44=MCLK3 */
+					clocks = <&gcc GCC_CAMSS_MCLK3_CLK>;
+					assigned-clocks = <&gcc GCC_CAMSS_MCLK3_CLK_SRC>;
 					assigned-clock-rates = <24000000>;
 					vddio-supply = <&vreg_l12a>;
 					vdda-supply = <&pm8008_l4>;

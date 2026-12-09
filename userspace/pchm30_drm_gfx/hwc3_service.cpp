@@ -328,15 +328,21 @@ class DrmDisplay {
             setBrightness(0.0f);
             drmModeAtomicReq* req = drmModeAtomicAlloc();
             if (req) {
+                drmModeAtomicAddProperty(req, plane_id_, prop_plane_fb_id_, 0);
+                drmModeAtomicAddProperty(req, plane_id_, prop_plane_crtc_id_, 0);
+                drmModeAtomicAddProperty(req, conn_id_, prop_conn_crtc_id_, 0);
                 drmModeAtomicAddProperty(req, crtc_id_, prop_crtc_active_, 0);
-                drmModeAtomicCommit(drm_fd_, req, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
+                drmModeAtomicAddProperty(req, crtc_id_, prop_crtc_mode_id_, 0);
+                int r = drmModeAtomicCommit(drm_fd_, req, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
+                if (r != 0) {
+                    ALOGW("setPower(off) atomic commit returned %d (%s)", r, strerror(errno));
+                }
                 drmModeAtomicFree(req);
             }
             need_modeset_ = true;
         } else {
             need_modeset_ = true;
             if (last_brightness_ <= 0.0f) last_brightness_ = 0.75f;
-            setBrightness(last_brightness_);
         }
         return true;
     }
@@ -382,6 +388,11 @@ class DrmDisplay {
     bool presentSlot(int32_t slot, int acquire_fence_fd, int* out_present_fence_fd) {
         if (out_present_fence_fd) *out_present_fence_fd = -1;
         std::lock_guard<std::mutex> lk(mutex_);
+
+        if (!power_on_) {
+            if (acquire_fence_fd >= 0) close(acquire_fence_fd);
+            return true;
+        }
 
         auto it = slots_.find(slot);
         if (it == slots_.end() || it->second.dmabuf_fd < 0) {
@@ -500,7 +511,10 @@ class DrmDisplay {
 
         if (need_modeset_) {
             need_modeset_ = false;
-            ALOGI("First DRM atomic modeset succeeded! (%ux%u@60Hz fb=%u)", width_, height_, buf.fb_id);
+            float bl = (last_brightness_ > 0.0f) ? last_brightness_ : 0.75f;
+            setBrightness(bl);
+            ALOGI("DRM atomic modeset succeeded! (%ux%u@60Hz fb=%u bl=%.2f)",
+                  width_, height_, buf.fb_id, bl);
         }
         frame_count_++;
         if (out_present_fence_fd) {

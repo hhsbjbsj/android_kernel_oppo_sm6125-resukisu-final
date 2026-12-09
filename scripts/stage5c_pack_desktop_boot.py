@@ -203,13 +203,31 @@ on init
     start pchm30_soft_soundtrigger
 
 on post-fs
+    stop vendor.qrtr-ns
+    stop vendor.per_mgr
+    stop vendor.per_proxy
+    stop vendor.hvdcp_opti
     start pchm30_qcom_daemons
 
 on post-fs-data
     exec - root root -- /system/bin/sh /dev/hal612/fix_ram_data.sh
 
 on boot
+    stop vendor.qrtr-ns
+    stop vendor.per_mgr
+    stop vendor.per_proxy
+    stop vendor.hvdcp_opti
     exec - root root -- /system/bin/sh /dev/hal612/fix_ram_data.sh
+
+on property:init.svc.vendor.qrtr-ns=running
+    stop vendor.qrtr-ns
+
+on property:init.svc.vendor.per_mgr=running
+    stop vendor.per_mgr
+    stop vendor.per_proxy
+
+on property:init.svc.vendor.hvdcp_opti=running
+    stop vendor.hvdcp_opti
 
 on property:sys.usb.configfs=1
     setprop sys.usb.controller 4e00000.dwc3
@@ -217,6 +235,16 @@ on property:sys.usb.configfs=1
     setprop sys.usb.config adb
 
 on property:sys.usb.config=none
+    setprop sys.usb.config adb
+
+on property:sys.usb.config=charging
+    setprop sys.usb.config adb
+
+on property:sys.usb.config=mtp
+    setprop sys.usb.config mtp,adb
+
+on property:sys.boot_completed=1
+    setprop persist.sys.usb.config adb
     setprop sys.usb.config adb
 
 service keymaster-4-0 /system/bin/drmserver
@@ -334,6 +362,11 @@ cp /dev/hal612/board-2.bin    /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev
 echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
 chmod 0666 /dev/dri/card1 /dev/dri/renderD128 2>/dev/null
 chmod 0666 /sys/class/backlight/*/brightness 2>/dev/null
+# Load NT36525B SPI NoFlash touch firmware BEFORE pchm30_drm_hwc3 panel modeset
+# so nvt_eng_reset() never collides with an active DSI video stream!
+if [ -w /sys/bus/spi/devices/spi0.0/load_fw ]; then
+    echo 1 > /sys/bus/spi/devices/spi0.0/load_fw 2>/dev/kmsg
+fi
 exit 0
 """.encode("utf-8")
 
@@ -387,9 +420,11 @@ cp /dev/hal612/board-2.bin    /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev
 ln -sf /vendor/firmware_mnt/image/bdwlan.bin /dev/fw612/ath10k/WCN3990/hw1.0/board.bin 2>/dev/null
 echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
 
-# Trigger NT36525B SPI NoFlash touchscreen firmware download
-if [ -w /sys/bus/spi/devices/spi0.0/load_fw ]; then
-    echo 1 > /sys/bus/spi/devices/spi0.0/load_fw 2>/dev/null &
+# Trigger NT36525B SPI NoFlash touchscreen firmware download only if not already loaded early
+if [ -r /sys/bus/spi/devices/spi0.0/fw_info ] && ! grep -q 'ready=1' /sys/bus/spi/devices/spi0.0/fw_info 2>/dev/null; then
+    if [ -w /sys/bus/spi/devices/spi0.0/load_fw ]; then
+        echo 1 > /sys/bus/spi/devices/spi0.0/load_fw 2>/dev/null &
+    fi
 fi
 
 # Start QCOM QRTR helper daemons BEFORE booting Modem MPSS (never stop running modem!)
@@ -430,6 +465,11 @@ BIND_MOUNTS_TXT = """\
 /dev/hal612/empty.rc                /system/vendor/etc/init/android.hardware.graphics.composer@2.4-service.rc
 /dev/hal612/empty.rc                /system/vendor/etc/init/vendor.qti.rmt_storage.rc
 /dev/hal612/empty.rc                /system/vendor/etc/init/android.hardware.camera.provider@2.4-service.rc
+/dev/hal612/empty.rc                /system/vendor/etc/init/qseecomd.rc
+/dev/hal612/empty.rc                /system/vendor/etc/init/dataqti.rc
+/dev/hal612/empty.rc                /system/vendor/etc/init/init.time_daemon.rc
+/dev/hal612/empty.rc                /system/vendor/etc/init/vendor.qti.hardware.charger_monitor@1.0-service.rc
+/dev/hal612/empty.rc                /system/system_ext/etc/init/oplusHmbirdBpfManager.rc
 """.encode("utf-8")
 
 
@@ -448,7 +488,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument(
         "--extra-cmdline",
-        default="androidboot.selinux=permissive printk.devkmsg=on pchm30_stage2_watchdog.auto_reboot_sec=180",
+        default="androidboot.selinux=permissive printk.devkmsg=on pchm30_stage2_watchdog.auto_reboot_sec=0",
     )
     args = ap.parse_args()
 

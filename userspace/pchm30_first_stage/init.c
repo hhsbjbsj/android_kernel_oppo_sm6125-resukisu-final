@@ -259,6 +259,17 @@ int main(void) {
 
     mount_odm_loop();
 
+    // Standard Android first-stage writable tmpfs mountpoints required by
+    // second_stage_init (SetupMountNamespaces, linkerconfig, apexd).
+    if (mount("tmpfs", "/system/mnt", "tmpfs", MS_NOEXEC | MS_NOSUID | MS_NODEV, "mode=0755,uid=0,gid=1000") != 0)
+        klog("WARN: mount /system/mnt tmpfs failed: %d", errno);
+    if (mount("tmpfs", "/system/linkerconfig", "tmpfs", MS_NOEXEC | MS_NOSUID | MS_NODEV, "mode=0755") != 0)
+        klog("WARN: mount /system/linkerconfig tmpfs failed: %d", errno);
+    if (mount("tmpfs", "/system/apex", "tmpfs", MS_NOEXEC | MS_NOSUID | MS_NODEV, "mode=0755") != 0)
+        klog("WARN: mount /system/apex tmpfs failed: %d", errno);
+    if (mount("tmpfs", "/system/bootstrap-apex", "tmpfs", MS_NOEXEC | MS_NOSUID | MS_NODEV, "mode=0755") != 0)
+        klog("WARN: mount /system/bootstrap-apex tmpfs failed: %d", errno);
+
     // Stage RAM-only HAL overlay into exec-enabled tmpfs at /system/debug_ramdisk
     if (mount("tmpfs", "/system/debug_ramdisk", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=64M") != 0) {
         klog("FATAL: mount /system/debug_ramdisk tmpfs failed: %d", errno);

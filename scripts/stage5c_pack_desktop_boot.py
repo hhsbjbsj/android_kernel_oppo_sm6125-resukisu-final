@@ -354,7 +354,9 @@ echo "[pchm30_setup_fw_early] overlay64/32 mounted: $(ls /vendor/lib64/hw/mapper
 mkdir -p /dev/fw612/qcom /dev/fw612/tp/19021 /dev/fw612/ath10k/WCN3990/hw1.0 2>/dev/null
 ln -sf /vendor/firmware/* /dev/fw612/qcom/ 2>/dev/null
 ln -sf /vendor/firmware/* /dev/fw612/ 2>/dev/null
-if [ -f /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin ]; then
+if [ -f /dev/hal612/FW_NF_NT36525B_BOE.bin ]; then
+    cp /dev/hal612/FW_NF_NT36525B_BOE.bin /dev/fw612/tp/19021/FW_NF_NT36525B_BOE.bin 2>/dev/null
+elif [ -f /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin ]; then
     ln -sf /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin /dev/fw612/tp/19021/FW_NF_NT36525B_BOE.bin
 fi
 cp /dev/hal612/firmware-5.bin /dev/fw612/ath10k/WCN3990/hw1.0/firmware-5.bin 2>/dev/null
@@ -407,7 +409,9 @@ dd if="$BYNAME/fsc"      of=/dev/rmtfs_ro/fsc      bs=1M 2>/dev/null
 ln -sf /vendor/firmware_mnt/image/* /dev/fw612/ 2>/dev/null
 ln -sf /vendor/firmware/* /dev/fw612/qcom/ 2>/dev/null
 ln -sf /vendor/firmware/* /dev/fw612/ 2>/dev/null
-if [ -f /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin ]; then
+if [ -f /dev/hal612/FW_NF_NT36525B_BOE.bin ]; then
+    cp /dev/hal612/FW_NF_NT36525B_BOE.bin /dev/fw612/tp/19021/FW_NF_NT36525B_BOE.bin 2>/dev/null
+elif [ -f /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin ]; then
     ln -sf /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin /dev/fw612/tp/19021/FW_NF_NT36525B_BOE.bin
 fi
 cp /dev/hal612/firmware-5.bin /dev/fw612/ath10k/WCN3990/hw1.0/firmware-5.bin 2>/dev/null
@@ -441,7 +445,7 @@ echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
     settings put system screen_brightness_mode 0 2>/dev/null
     settings put system screen_brightness 1500 2>/dev/null
     echo 1500 > /sys/class/backlight/5e94000.dsi.0/brightness 2>/dev/null
-    if [ -w /sys/bus/spi/devices/spi0.0/load_fw ]; then
+    if [ -w /sys/bus/spi/devices/spi0.0/load_fw ] && ! grep -q 'ready=1' /sys/bus/spi/devices/spi0.0/fw_info 2>/dev/null; then
         echo 1 > /sys/bus/spi/devices/spi0.0/load_fw 2>/dev/kmsg
     fi
 ) &
@@ -500,6 +504,7 @@ def main() -> None:
     ap.add_argument("--soft-keymint", type=Path, required=True)
     ap.add_argument("--stage5-tools-dir", type=Path, required=True)
     ap.add_argument("--wcn3990-fw-dir", type=Path, required=True)
+    ap.add_argument("--touch-fw", type=Path, default=None)
     ap.add_argument("--mesa-dir", type=Path, required=True)
     ap.add_argument("--gfx-hal-dir", type=Path, required=True)
     ap.add_argument("--vendor-manifest", type=Path, required=True)
@@ -570,6 +575,8 @@ def main() -> None:
         add_file(f"hal612/{tool}", (args.stage5_tools_dir / tool).read_bytes(), 0o100755)
     for fw in ("firmware-5.bin", "board-2.bin"):
         add_file(f"hal612/{fw}", (args.wcn3990_fw_dir / fw).read_bytes(), 0o100644)
+    if args.touch_fw is not None and args.touch_fw.is_file():
+        add_file("hal612/FW_NF_NT36525B_BOE.bin", args.touch_fw.read_bytes(), 0o100644)
 
     new_cpio = build_cpio_newc(entries)
     new_ramdisk = gzip.compress(new_cpio, compresslevel=9)

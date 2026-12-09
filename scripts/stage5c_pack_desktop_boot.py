@@ -195,6 +195,24 @@ SAFE_RAM_FSTAB = """\
 """.encode("utf-8")
 
 
+DAILY_REAL_FSTAB = """\
+# PCHM30 Linux 6.12 Daily-Driver REAL persistent /data (DFE unencrypted ext4) fstab.qcom
+#<src>                                                  <mnt_point>             <type>  <mnt_flags and options>                                            <fs_mgr_flags>
+/dev/block/platform/soc/4804000.ufshc/by-name/cache     /cache                  ext4    nosuid,noatime,nodev,barrier=1                                     wait,check
+/dev/block/platform/soc/4804000.ufshc/by-name/metadata  /metadata               ext4    noatime,nosuid,nodev,barrier=1                                     wait,check,first_stage_mount
+/dev/block/platform/soc/4804000.ufshc/by-name/userdata  /data                   ext4    noatime,nosuid,nodev,barrier=1,noauto_da_alloc,discard,lazytime    latemount,wait,check,resize,reservedsize=128M,quota
+/devices/platform/soc/4784000.sdhci/mmc_host*           /storage/sdcard1        vfat    nosuid,nodev                                                       wait,voldmanaged=sdcard1:auto
+/dev/block/platform/soc/4804000.ufshc/by-name/modem     /vendor/firmware_mnt    vfat    ro,shortname=lower,uid=0,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0 wait
+/dev/block/platform/soc/4804000.ufshc/by-name/dsp       /vendor/dsp             ext4    ro,nosuid,nodev,barrier=1                                          wait
+/dev/block/platform/soc/4804000.ufshc/by-name/persist   /mnt/vendor/persist     ext4    noatime,nosuid,nodev,barrier=1,discard                             wait,check
+/dev/block/platform/soc/4804000.ufshc/by-name/bluetooth /vendor/bt_firmware     vfat    ro,shortname=lower,uid=1002,gid=3002,dmask=227,fmask=337,context=u:object_r:bt_firmware_file:s0 wait
+/devices/platform/soc/4e00000.ssusb/4e00000.dwc3/xhci-hcd* /storage/usbotg      vfat    nosuid,nodev                                                       wait,voldmanaged=usbotg:auto
+/dev/block/platform/soc/4804000.ufshc/by-name/misc      /misc                   emmc    defaults                                                           defaults
+/dev/block/zram0                                        none                    swap    defaults                                                           zramsize=1073741824
+/dev/block/platform/soc/4804000.ufshc/by-name/opporeserve2 /mnt/vendor/opporeserve ext4 nosuid,nodev,noatime,barrier=1,discard                             wait,check
+""".encode("utf-8")
+
+
 STAGE5C_RC = """\
 # PCHM30 Linux 6.12 Stage 5C RAM-only KeyMint V5 + Open-Source Graphics Stack + USB ADB + Wi-Fi/Touch
 # Bind-mounted over /system/etc/init/drmserver.rc so it runs in full system init context!
@@ -388,44 +406,46 @@ service pchm30_qcom_daemons /system/bin/sh /dev/hal612/start_qcom_daemons.sh
 SETUP_FW_EARLY_SH = """\
 #!/system/bin/sh
 # 0. Mount a 1.5GB sparse pure-RAM ext4 loopback filesystem over /data (ZERO partition writes!)
-#    User's real userdata partition is NEVER opened or touched. Real ext4 gives Android 17
-#    full user_xattr (user.serial so UserDataPreparer never wipes /data/user_de/0),
-#    fs-verity, SELinux xattrs, and installd inode tracking — all strictly in RAM!
-mkdir -p /dev/ramdata_backing /dev/block 2>/dev/null
-chmod 0755 /dev/ramdata_backing /dev/block 2>/dev/null
-if mount -t tmpfs -o mode=0755,size=3200M tmpfs /dev/ramdata_backing 2>/dev/kmsg; then
-    truncate -s 3072M /dev/ramdata_backing/data.img
-    /system/bin/mke2fs -t ext4 -b 4096 -I 256 -O verity -F -q /dev/ramdata_backing/data.img 2>/dev/kmsg || \
-        /system/bin/mke2fs -t ext4 -b 4096 -I 256 -F -q /dev/ramdata_backing/data.img 2>/dev/kmsg
-    [ -e /dev/loop-control ] || mknod /dev/loop-control c 10 237 2>/dev/null
-    [ -e /dev/block/loop63 ] || mknod /dev/block/loop63 b 7 63 2>/dev/null
-    RAM_DATA_OK=0
-    if losetup /dev/block/loop63 /dev/ramdata_backing/data.img 2>/dev/kmsg && \
-       mount -t ext4 -o rw,noatime /dev/block/loop63 /data 2>/dev/kmsg; then
-        RAM_DATA_OK=1
-    elif mount -t ext4 -o loop,rw,noatime /dev/ramdata_backing/data.img /data 2>/dev/kmsg; then
-        RAM_DATA_OK=1
+#    Skipped automatically when /dev/hal612/daily_real_data is present (daily-driver real persistent /data mode).
+if [ ! -f /dev/hal612/daily_real_data ]; then
+    mkdir -p /dev/ramdata_backing /dev/block 2>/dev/null
+    chmod 0755 /dev/ramdata_backing /dev/block 2>/dev/null
+    if mount -t tmpfs -o mode=0755,size=3200M tmpfs /dev/ramdata_backing 2>/dev/kmsg; then
+        truncate -s 3072M /dev/ramdata_backing/data.img
+        /system/bin/mke2fs -t ext4 -b 4096 -I 256 -O verity -F -q /dev/ramdata_backing/data.img 2>/dev/kmsg || \
+            /system/bin/mke2fs -t ext4 -b 4096 -I 256 -F -q /dev/ramdata_backing/data.img 2>/dev/kmsg
+        [ -e /dev/loop-control ] || mknod /dev/loop-control c 10 237 2>/dev/null
+        [ -e /dev/block/loop63 ] || mknod /dev/block/loop63 b 7 63 2>/dev/null
+        RAM_DATA_OK=0
+        if losetup /dev/block/loop63 /dev/ramdata_backing/data.img 2>/dev/kmsg && \
+           mount -t ext4 -o rw,noatime /dev/block/loop63 /data 2>/dev/kmsg; then
+            RAM_DATA_OK=1
+        elif mount -t ext4 -o loop,rw,noatime /dev/ramdata_backing/data.img /data 2>/dev/kmsg; then
+            RAM_DATA_OK=1
+        fi
+        if [ "$RAM_DATA_OK" = "1" ]; then
+            chmod 0771 /data
+            chown 1000:1000 /data
+            mkdir -p /data/misc/adb /data/local/tmp /data/misc/profiles/cur/0 /data/misc/profiles/ref
+            chmod 0750 /data/misc/adb
+            cp /dev/hal612/adb_keys /data/misc/adb/adb_keys 2>/dev/null
+            chmod 0640 /data/misc/adb/adb_keys
+            chown 1000:2000 /data/misc/adb /data/misc/adb/adb_keys
+            echo "[pchm30_setup_fw_early] Pure-RAM ext4 /data (1.5G sparse, verity+xattr) mounted OK!" > /dev/kmsg
+        else
+            echo "[pchm30_setup_fw_early] WARN: RAM ext4 mount failed, keeping tmpfs /data" > /dev/kmsg
+        fi
     fi
-    if [ "$RAM_DATA_OK" = "1" ]; then
-        chmod 0771 /data
-        chown 1000:1000 /data
-        mkdir -p /data/misc/adb /data/local/tmp /data/misc/profiles/cur/0 /data/misc/profiles/ref
-        chmod 0750 /data/misc/adb
-        cp /dev/hal612/adb_keys /data/misc/adb/adb_keys 2>/dev/null
-        chmod 0640 /data/misc/adb/adb_keys
-        chown 1000:2000 /data/misc/adb /data/misc/adb/adb_keys
-        echo "[pchm30_setup_fw_early] Pure-RAM ext4 /data (1.5G sparse, verity+xattr) mounted OK!" > /dev/kmsg
-    else
-        echo "[pchm30_setup_fw_early] WARN: RAM ext4 mount failed, keeping tmpfs /data" > /dev/kmsg
+    # Stage official KernelSU userspace daemon (/data/adb/ksud) on pure-RAM /data BEFORE on post-fs-data!
+    if [ -f /dev/hal612/ksud ]; then
+        mkdir -p /data/adb /data/adb/modules /data/adb/ksu/bin 2>/dev/null
+        chmod 0700 /data/adb 2>/dev/null
+        cp /dev/hal612/ksud /data/adb/ksud 2>/dev/null
+        chmod 0755 /data/adb/ksud 2>/dev/null
+        echo "[pchm30_setup_fw_early] Staged /data/adb/ksud ($(ls -l /data/adb/ksud 2>&1))" > /dev/kmsg
     fi
-fi
-# Stage official KernelSU userspace daemon (/data/adb/ksud) on pure-RAM /data BEFORE on post-fs-data!
-if [ -f /dev/hal612/ksud ]; then
-    mkdir -p /data/adb /data/adb/modules /data/adb/ksu/bin 2>/dev/null
-    chmod 0700 /data/adb 2>/dev/null
-    cp /dev/hal612/ksud /data/adb/ksud 2>/dev/null
-    chmod 0755 /data/adb/ksud 2>/dev/null
-    echo "[pchm30_setup_fw_early] Staged /data/adb/ksud ($(ls -l /data/adb/ksud 2>&1))" > /dev/kmsg
+else
+    echo "[pchm30_setup_fw_early] Daily-driver real /data mode: skipping RAM ext4 overlay" > /dev/kmsg
 fi
 
 # 1. Mount RAM-only OverlayFS over /vendor/lib64/hw & /vendor/lib/hw AFTER switch_root
@@ -502,6 +522,52 @@ exit 0
 
 FIX_RAM_DATA_SH = """\
 #!/system/bin/sh
+if [ -f /dev/hal612/daily_real_data ]; then
+    # Daily-driver real persistent /data mode:
+    # 0. Isolate Linux 6.12 KeyMint V5 keystore & SyntheticPassword blobs from stock 4.14 Keymaster 4.0
+    #    via bind-mounts so stock 4.14 blobs stay 100% untouched AND system_server never crashes with KM_ERROR_INVALID_KEY_BLOB (-33)!
+    mkdir -p /data/misc/keystore /data/misc/keystore_612 /data/system_de/0/spblob /data/system_de/0/spblob_612 2>/dev/null
+    chown 1017:1017 /data/misc/keystore_612 2>/dev/null
+    chmod 0700 /data/misc/keystore_612 2>/dev/null
+    chown 1000:1000 /data/system_de/0/spblob_612 2>/dev/null
+    chmod 0700 /data/system_de/0/spblob_612 2>/dev/null
+    if ! grep -q ' /data/misc/keystore ' /proc/mounts 2>/dev/null; then
+        mount -o bind /data/misc/keystore_612 /data/misc/keystore 2>/dev/kmsg
+        setprop ctl.restart keystore2
+    fi
+    if ! grep -q ' /data/system_de/0/spblob ' /proc/mounts 2>/dev/null; then
+        mount -o bind /data/system_de/0/spblob_612 /data/system_de/0/spblob 2>/dev/kmsg
+    fi
+    if [ ! -f /data/misc/keystore_612/.initialized_612 ]; then
+        if [ -f /data/system/locksettings.db ] && [ ! -f /data/system/locksettings.db.stock414 ]; then
+            cp -p /data/system/locksettings.db /data/system/locksettings.db.stock414 2>/dev/null
+        fi
+        rm -f /data/system/locksettings.db /data/system/locksettings.db-journal /data/system/locksettings.db-wal /data/system/locksettings.db-shm 2>/dev/null
+        touch /data/misc/keystore_612/.initialized_612 2>/dev/null
+        echo "[pchm30_fix_daily_data] Initialized isolated 6.12 KeyMint keystore & spblob (stock 4.14 preserved)" > /dev/kmsg
+    fi
+    # 1. Stage /data/adb/ksud only if not already present (never overwrite user updates/modules!)
+    if [ -f /dev/hal612/ksud ] && [ ! -x /data/adb/ksud ]; then
+        mkdir -p /data/adb /data/adb/modules /data/adb/ksu/bin 2>/dev/null
+        chmod 0700 /data/adb 2>/dev/null
+        cp /dev/hal612/ksud /data/adb/ksud 2>/dev/null
+        chmod 0755 /data/adb/ksud 2>/dev/null
+        echo "[pchm30_fix_daily_data] First-boot staged /data/adb/ksud -> running post-fs-data" > /dev/kmsg
+        /data/adb/ksud post-fs-data 2>/dev/kmsg
+    fi
+    # 2. Ensure our recovery/dev ADB key is authorized without clobbering existing keys
+    if [ -f /dev/hal612/adb_keys ]; then
+        mkdir -p /data/misc/adb 2>/dev/null
+        chmod 0750 /data/misc/adb 2>/dev/null
+        KLINE=$(head -n 1 /dev/hal612/adb_keys 2>/dev/null)
+        if [ -n "$KLINE" ] && ! grep -qF "$KLINE" /data/misc/adb/adb_keys 2>/dev/null; then
+            echo "$KLINE" >> /data/misc/adb/adb_keys
+            chmod 0640 /data/misc/adb/adb_keys 2>/dev/null
+            chown 1000:2000 /data/misc/adb /data/misc/adb/adb_keys 2>/dev/null
+        fi
+    fi
+    exit 0
+fi
 # On pure-RAM tmpfs /data, FBE vold init_user0 skips creating *_de/0 and *_ce/0
 # and init.rc leaves parent dirs 0511/0550. Create them cleanly BEFORE installd & PackageManager!
 for p in /data/user /data/user_de /data/system_de /data/system_ce /data/misc_de /data/misc_ce /data/vendor_de /data/vendor_ce /data/misc/profiles /data/misc/profiles/cur; do
@@ -570,18 +636,20 @@ echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
     fi
 ) &
 
-# Once Android finishes booting, keep brightness comfortable (1500/2047) & prevent quick dim-out
+# Once Android finishes booting, keep touch FW loaded; in RAM-only test mode also set default brightness
 (
     while [ "$(getprop sys.boot_completed)" != "1" ]; do
         sleep 2
     done
     sleep 2
-    settings put global stay_on_while_plugged_in 7 2>/dev/null
-    settings put system screen_off_timeout 600000 2>/dev/null
-    settings put system screen_brightness_mode 0 2>/dev/null
-    settings put system screen_brightness_float 0.83 2>/dev/null
-    settings put system screen_brightness 1700 2>/dev/null
-    echo 1700 > /sys/class/backlight/5e94000.dsi.0/brightness 2>/dev/null
+    if [ ! -f /dev/hal612/daily_real_data ]; then
+        settings put global stay_on_while_plugged_in 7 2>/dev/null
+        settings put system screen_off_timeout 600000 2>/dev/null
+        settings put system screen_brightness_mode 0 2>/dev/null
+        settings put system screen_brightness_float 0.83 2>/dev/null
+        settings put system screen_brightness 1700 2>/dev/null
+        echo 1700 > /sys/class/backlight/5e94000.dsi.0/brightness 2>/dev/null
+    fi
     if [ -w /sys/bus/spi/devices/spi0.0/load_fw ] && ! grep -q 'ready=1' /sys/bus/spi/devices/spi0.0/fw_info 2>/dev/null; then
         echo 1 > /sys/bus/spi/devices/spi0.0/load_fw 2>/dev/kmsg
     fi
@@ -653,6 +721,8 @@ def main() -> None:
     ap.add_argument("--gfx-hal-dir", type=Path, required=True)
     ap.add_argument("--vendor-manifest", type=Path, required=True)
     ap.add_argument("--adbkey-pub", type=Path, required=True)
+    ap.add_argument("--daily-real-data", action="store_true", help="Mount real persistent /data /metadata /cache /persist /opporeserve2 (DFE ext4)")
+    ap.add_argument("--out-ramdisk", type=Path, default=None, help="Optional path to also write the raw gzipped ramdisk (for AnyKernel3)")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument(
         "--extra-cmdline",
@@ -695,7 +765,11 @@ def main() -> None:
         add_file("kernelsu.ko", args.ksu_ko.read_bytes(), 0o100755)
     else:
         add_file("init", args.first_stage_init.read_bytes(), 0o100755)
-    add_file("hal612/fstab.qcom", SAFE_RAM_FSTAB, 0o100644)
+    if args.daily_real_data:
+        add_file("hal612/daily_real_data", b"1\n", 0o100644)
+        add_file("hal612/fstab.qcom", DAILY_REAL_FSTAB, 0o100644)
+    else:
+        add_file("hal612/fstab.qcom", SAFE_RAM_FSTAB, 0o100644)
     add_file("hal612/vendor_manifest.xml", patch_vendor_manifest(args.vendor_manifest.read_text("utf-8")), 0o100644)
     add_file("hal612/mapper5_manifest.xml", MAPPER5_MANIFEST, 0o100644)
     add_file("hal612/allocator2_manifest.xml", ALLOCATOR2_MANIFEST, 0o100644)
@@ -747,6 +821,10 @@ def main() -> None:
 
     new_cpio = build_cpio_newc(entries)
     new_ramdisk = gzip.compress(new_cpio, compresslevel=9)
+    if args.out_ramdisk is not None:
+        args.out_ramdisk.parent.mkdir(parents=True, exist_ok=True)
+        args.out_ramdisk.write_bytes(new_ramdisk)
+        print(f"[OK] Wrote ramdisk for AnyKernel3: {args.out_ramdisk} ({len(new_ramdisk):,} bytes)")
     new_kernel = args.kernel_gz_dtb.read_bytes()
 
     cmd_parts = [p for p in base_cmd.split() if not p.startswith("androidboot.selinux=") and p != "skip_initramfs"]

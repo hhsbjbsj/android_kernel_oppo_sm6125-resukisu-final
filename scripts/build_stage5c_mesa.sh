@@ -19,6 +19,38 @@ echo "=== Patching Mesa Turnip to advertise Vulkan 1.3 by default on Adreno 610 
 sed -i 's/pdevice->info->a6xx\.has_hw_multiview || TU_DEBUG(NOCONFORM)/true/g' /tmp/mesa/src/freedreno/vulkan/tu_device.cc
 grep -n -C 2 "props->apiVersion" /tmp/mesa/src/freedreno/vulkan/tu_device.cc || true
 
+echo "=== Patching Mesa u_gralloc_fallback.c to decode PCH3 Gralloc5 handles (RGB + YUV/NV12/YV12) ==="
+python3 - <<'PYEOF'
+p = "/tmp/mesa/src/util/u_gralloc/u_gralloc_fallback.c"
+s = open(p).read()
+needle = "   if (hnd->handle->numFds == 0)\n      return -EINVAL;\n"
+patch = """   if (hnd->handle->numFds == 0)
+      return -EINVAL;
+
+   /* PCHM30 Gralloc5 ('PCH3') native_handle fast-path: exact fourcc + plane layout for RGB & YUV */
+   if (hnd->handle->numFds >= 1 && hnd->handle->numInts >= 25) {
+      const uint32_t *ints = (const uint32_t *)&hnd->handle->data[hnd->handle->numFds];
+      if (ints[2] == 0x50434833U && ints[3] == 1U) {
+         uint32_t np = ints[18];
+         if (np >= 1 && np <= 3) {
+            out->drm_fourcc = ints[9];
+            out->modifier = DRM_FORMAT_MOD_LINEAR;
+            out->num_planes = (int)np;
+            for (uint32_t i = 0; i < np; i++) {
+               out->fds[i] = hnd->handle->data[0];
+               out->offsets[i] = (int)ints[19 + i];
+               out->strides[i] = (int)ints[22 + i];
+            }
+            return 0;
+         }
+      }
+   }
+"""
+assert needle in s, "needle not found in u_gralloc_fallback.c"
+open(p, "w").write(s.replace(needle, patch, 1))
+print("Patched u_gralloc_fallback.c cleanly!")
+PYEOF
+
 echo "=== Building pchm30_vk_probe (ARM64) ==="
 "$TOOLCHAIN/aarch64-linux-android${API}-clang++" -std=c++20 -O2 -Wall -Wextra \
   -static-libstdc++ userspace/pchm30_vk_probe/main.cpp -ldl \

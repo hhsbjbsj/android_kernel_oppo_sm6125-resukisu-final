@@ -409,7 +409,6 @@ elif [ -f /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin ]; then
     ln -sf /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin /dev/fw612/tp/19021/FW_NF_NT36525B_BOE.bin
 fi
 cp /dev/hal612/firmware-5.bin /dev/fw612/ath10k/WCN3990/hw1.0/firmware-5.bin 2>/dev/null
-cp /dev/hal612/board-2.bin    /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev/null
 echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
 # CRITICAL: Prevent Android system_suspend from entering broken SM6125 mem deep-sleep on screen-off!
 # (Display still turns OFF/ON cleanly via DRM atomic modeset, zero power-button reboot!)
@@ -467,6 +466,7 @@ dd if="$BYNAME/fsc"      of=/dev/rmtfs_ro/fsc      bs=1M 2>/dev/null
 ln -sf /vendor/firmware_mnt/image/* /dev/fw612/ 2>/dev/null
 ln -sf /vendor/firmware/* /dev/fw612/qcom/ 2>/dev/null
 ln -sf /vendor/firmware/* /dev/fw612/ 2>/dev/null
+rm -f '/dev/fw612/qca/*' 2>/dev/null
 ln -sf /vendor/bt_firmware/image/* /dev/fw612/qca/ 2>/dev/null
 if [ -f /dev/hal612/FW_NF_NT36525B_BOE.bin ]; then
     cp /dev/hal612/FW_NF_NT36525B_BOE.bin /dev/fw612/tp/19021/FW_NF_NT36525B_BOE.bin 2>/dev/null
@@ -474,7 +474,7 @@ elif [ -f /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin ]; then
     ln -sf /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin /dev/fw612/tp/19021/FW_NF_NT36525B_BOE.bin
 fi
 cp /dev/hal612/firmware-5.bin /dev/fw612/ath10k/WCN3990/hw1.0/firmware-5.bin 2>/dev/null
-cp /dev/hal612/board-2.bin    /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev/null
+rm -f /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev/null
 ln -sf /vendor/firmware_mnt/image/bdwlan.bin /dev/fw612/ath10k/WCN3990/hw1.0/board.bin 2>/dev/null
 echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
 

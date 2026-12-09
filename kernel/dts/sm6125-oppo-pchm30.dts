@@ -253,7 +253,8 @@
 		};
 
 		vreg_l8a: l8 {
-			regulator-min-microvolt = <400000>;
+			/* Stock icnss qcom,vdd-cx-mx-config = <640000 640000>; ath10k_snoc never calls regulator_set_voltage */
+			regulator-min-microvolt = <640000>;
 			regulator-max-microvolt = <728000>;
 		};
 
@@ -305,7 +306,8 @@
 		};
 
 		vreg_l17a: l17 {
-			regulator-min-microvolt = <1248000>;
+			/* Stock WCN3990 vdd-1.3-rfa / bt-vdd-core = 1.304V */
+			regulator-min-microvolt = <1304000>;
 			regulator-max-microvolt = <1304000>;
 			regulator-allow-set-load;
 		};
@@ -339,8 +341,9 @@
 		};
 
 		vreg_l23a: l23 {
-			regulator-min-microvolt = <3000000>;
-			regulator-max-microvolt = <3400000>;
+			/* Stock WCN3990 vdd-3.3-ch0 / bt-vdd-pa = 3.312V */
+			regulator-min-microvolt = <3312000>;
+			regulator-max-microvolt = <3312000>;
 			regulator-allow-set-load;
 		};
 

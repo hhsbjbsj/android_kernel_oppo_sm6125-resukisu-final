@@ -166,6 +166,12 @@ static void * __init pchm30_override_fdt(const void *abl_fdt)
 \tpchm30_rename_fdt_node(pchm30_fdt_buf, "/soc@0/ufs@4804000", "ufshc@4804000");
 \tpchm30_rename_fdt_node(pchm30_fdt_buf, "/soc@0/mmc@4784000", "sdhci@4784000");
 \tpchm30_rename_fdt_node(pchm30_fdt_buf, "/soc@0", "soc");
+\t{
+\t\tint aliases_off = fdt_path_offset(pchm30_fdt_buf, "/aliases");
+\t\tif (aliases_off >= 0)
+\t\t\tfdt_setprop_string(pchm30_fdt_buf, aliases_off, "serial1",
+\t\t\t\t\t   "/soc/geniqup@4cc0000/serial@4c90000");
+\t}
 
 \tfdt_pack(pchm30_fdt_buf);
 \treturn pchm30_fdt_buf;
@@ -304,6 +310,43 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             nl_text = nl_text[: m_nl.end()] + patch_nl + nl_text[m_nl.end() :]
             nl80211_c.write_text(nl_text, encoding="utf-8")
             print("[PASS] Patched net/wireless/nl80211.c to strip unsupported NL80211_SCAN_FLAG_RANDOM_ADDR gracefully")
+
+    # 4e. Log exact WMI_VDEV_START_REQUEST / RESP fields in ath10k for WCN3990 WLAN.HL.3.0.2 bringup diagnostics
+    ath_mac = kernel_dir / "drivers/net/wireless/ath/ath10k/mac.c"
+    if ath_mac.is_file():
+        am_text = ath_mac.read_text(encoding="utf-8")
+        if "pchm30_vdev_diag" not in am_text:
+            target_m = '\tath10k_dbg(ar, ATH10K_DBG_MAC,\n\t\t   "mac vdev %d start center_freq %d phymode %s\\n",\n'
+            if target_m in am_text:
+                diag_m = (
+                    '\t/* pchm30_vdev_diag */\n'
+                    '\tath10k_info(ar, "vdev_start id=%u type=%u restart=%d freq=%u cf1=%u cf2=%u mode=%u bcn=%u dtim=%u pwr=%u/%u ant=%u\\n",\n'
+                    '\t\t    arg.vdev_id, arvif->vdev_type, restart, arg.channel.freq, arg.channel.band_center_freq1,\n'
+                    '\t\t    arg.channel.band_center_freq2, arg.channel.mode, arg.bcn_intval, arg.dtim_period,\n'
+                    '\t\t    arg.channel.max_power, arg.channel.max_reg_power, arg.channel.max_antenna_gain);\n'
+                )
+                am_text = am_text.replace(target_m, diag_m + target_m, 1)
+                ath_mac.write_text(am_text, encoding="utf-8")
+                print("[PASS] Added vdev_start diagnostic print to drivers/net/wireless/ath/ath10k/mac.c")
+
+    ath_wmi = kernel_dir / "drivers/net/wireless/ath/ath10k/wmi.c"
+    if ath_wmi.is_file():
+        aw_text = ath_wmi.read_text(encoding="utf-8")
+        if "pchm30_vdev_resp_diag" not in aw_text:
+            target_w = '\tstatus = __le32_to_cpu(arg.status);\n\tif (WARN_ON_ONCE(status)) {\n'
+            if target_w in aw_text:
+                diag_w = (
+                    '\t/* pchm30_vdev_resp_diag */\n'
+                    '\tstatus = __le32_to_cpu(arg.status);\n'
+                    '\tif (status)\n'
+                    '\t\tath10k_info(ar, "vdev_start_resp id=%u req=%u resp_type=%u status=0x%x\\n",\n'
+                    '\t\t\t    __le32_to_cpu(arg.vdev_id), __le32_to_cpu(arg.req_id),\n'
+                    '\t\t\t    __le32_to_cpu(arg.resp_type), status);\n'
+                    '\tif (WARN_ON_ONCE(status)) {\n'
+                )
+                aw_text = aw_text.replace(target_w, diag_w, 1)
+                ath_wmi.write_text(aw_text, encoding="utf-8")
+                print("[PASS] Added vdev_start_resp diagnostic print to drivers/net/wireless/ath/ath10k/wmi.c")
 
     # 5. Guard SM6125 OSM LUT row 0 (300MHz GPLL0/2) against 0 kHz -> unblocks Gold cluster CPU4..7 policy4!
     cpufreq_c = kernel_dir / "drivers/cpufreq/qcom-cpufreq-hw.c"

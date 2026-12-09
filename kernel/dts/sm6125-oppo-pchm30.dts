@@ -217,17 +217,14 @@
 			"IN2_HPHR", "HPHR_OUT",
 			"IN3_AUX", "AUX_OUT",
 			"AMIC1", "MIC BIAS1",
-			"MIC BIAS1", "Main Mic",
+			"AMIC1", "Main Mic",
 			"AMIC2", "MIC BIAS2",
-			"MIC BIAS2", "Mic Jack",
+			"AMIC2", "Mic Jack",
 			"AMIC3", "MIC BIAS3",
-			"MIC BIAS3", "Sub Mic",
+			"AMIC3", "Sub Mic",
 			"TX SWR_ADC0", "ADC1_OUTPUT",
 			"TX SWR_ADC1", "ADC2_OUTPUT",
-			"TX SWR_ADC2", "ADC3_OUTPUT",
-			"TX SWR_DMIC0", "DMIC1_OUTPUT",
-			"TX SWR_DMIC1", "DMIC2_OUTPUT",
-			"TX SWR_DMIC2", "DMIC3_OUTPUT";
+			"TX SWR_ADC2", "ADC3_OUTPUT";
 
 		mm1-dai-link {
 			link-name = "MultiMedia1";
@@ -1170,6 +1167,7 @@
 			reg = <0x0a4a0000 0x1000>;
 			clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
 			clock-names = "mclk";
+			vdd-micb-supply = <&vreg_vph_pwr>;
 			qcom,dmic-sample-rate = <2400000>;
 			#clock-cells = <0>;
 			clock-output-names = "fsgen";

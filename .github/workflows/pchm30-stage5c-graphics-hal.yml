@@ -1,0 +1,51 @@
+name: PCHM30 Stage 5C Open-Source DRM Gralloc5 & HWC3 HALs
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - pchm30-gki-6.12-stage1
+    paths:
+      - 'userspace/pchm30_drm_gfx/**'
+      - 'scripts/build_stage5c_gfx_hal.sh'
+      - '.github/workflows/pchm30-stage5c-graphics-hal.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-stage5c-gfx-hal:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq meson ninja-build pkg-config
+
+      - name: Build AIMapper V5 (ARM64+ARM32), IAllocator V2 & Atomic KMS IComposer3 V4
+        run: bash scripts/build_stage5c_gfx_hal.sh
+
+      - name: Publish rolling pre-release gki-6.12-stage5c-gfx-hal
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="gki-6.12-stage5c-gfx-hal"
+          ASSETS=(
+            out/stage5c_gfx_hal/mapper.pchm30.arm64.so
+            out/stage5c_gfx_hal/mapper.pchm30.arm32.so
+            out/stage5c_gfx_hal/pchm30_drm_allocator
+            out/stage5c_gfx_hal/pchm30_drm_hwc3
+            out/stage5c_gfx_hal/SHA256SUMS.txt
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --prerelease --title "PCHM30 Stage 5C Open-Source DRM Gralloc5 & HWC3 HALs" \
+              --notes "Open-source DRM/MSM IAllocator V2, stable-C AIMapper V5 (ARM64+ARM32), and Atomic KMS IComposer3 V4 for OPPO A11x on Linux 6.12."
+          fi

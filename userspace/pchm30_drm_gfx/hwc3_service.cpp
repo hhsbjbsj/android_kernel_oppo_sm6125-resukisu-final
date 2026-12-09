@@ -641,7 +641,7 @@ class Pchm30ComposerClient : public BnComposerClient {
                         continue;
                     }
                     if (lc.composition.has_value()) {
-                        layers_[lc.layer] = lc.composition->type;
+                        layers_[lc.layer] = lc.composition->composition;
                     }
                 }
             }
@@ -660,8 +660,8 @@ class Pchm30ComposerClient : public BnComposerClient {
                     close(active_acquire_fence_);
                     active_acquire_fence_ = -1;
                 }
-                if (ct.buffer.fence.has_value() && ct.buffer.fence->get() >= 0) {
-                    active_acquire_fence_ = fcntl(ct.buffer.fence->get(), F_DUPFD_CLOEXEC, 0);
+                if (ct.buffer.fence.get() >= 0) {
+                    active_acquire_fence_ = fcntl(ct.buffer.fence.get(), F_DUPFD_CLOEXEC, 0);
                 }
             }
 
@@ -854,6 +854,12 @@ class Pchm30ComposerClient : public BnComposerClient {
     ScopedAStatus getRenderIntents(int64_t display, ColorMode, std::vector<RenderIntent>* out) override {
         if (display != kPrimaryDisplayId) return make_hwc_error(EX_BAD_DISPLAY, "bad display");
         *out = {RenderIntent::COLORIMETRIC};
+        return ScopedAStatus::ok();
+    }
+
+    ScopedAStatus getSupportedContentTypes(int64_t display, std::vector<ContentType>* out) override {
+        if (display != kPrimaryDisplayId) return make_hwc_error(EX_BAD_DISPLAY, "bad display");
+        out->clear();
         return ScopedAStatus::ok();
     }
 

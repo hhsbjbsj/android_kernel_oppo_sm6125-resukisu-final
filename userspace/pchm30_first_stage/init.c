@@ -252,6 +252,10 @@ int main(void) {
     mknod("/dev/kmsg", S_IFCHR | 0600, makedev(1, 11));
     mknod("/dev/null", S_IFCHR | 0666, makedev(1, 3));
     mknod("/dev/zero", S_IFCHR | 0666, makedev(1, 5));
+    mknod("/dev/random", S_IFCHR | 0666, makedev(1, 8));
+    mknod("/dev/urandom", S_IFCHR | 0666, makedev(1, 9));
+    mknod("/dev/tty", S_IFCHR | 0666, makedev(5, 0));
+    mknod("/dev/ptmx", S_IFCHR | 0666, makedev(5, 2));
     kmsg_fd = open("/dev/kmsg", O_WRONLY | O_CLOEXEC);
 
     klog("=== PCHM30 Linux 6.12 Stage 5B custom first-stage init started ===");
@@ -296,10 +300,10 @@ int main(void) {
         klog("WARN: mount /system/bootstrap-apex tmpfs failed: %d", errno);
     if (mount("tmpfs", "/system/metadata", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=32M") != 0)
         klog("WARN: mount /system/metadata tmpfs failed: %d", errno);
-    if (mount("tmpfs", "/system/cache", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0770,uid=1000,gid=2001,size=64M") != 0)
-        klog("WARN: mount /system/cache tmpfs failed: %d", errno);
     if (mount("tmpfs", "/system/data", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0771,uid=1000,gid=1000,size=1024M") != 0)
         klog("WARN: mount /system/data tmpfs failed: %d", errno);
+    mkdir("/system/data/cache", 0770);
+    chown("/system/data/cache", 1000, 2001);
     mkdir("/system/mnt/vendor", 0755);
     mkdir("/system/mnt/vendor/persist", 0771);
     mkdir("/system/mnt/vendor/opporeserve", 0771);

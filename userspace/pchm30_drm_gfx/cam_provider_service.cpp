@@ -397,6 +397,8 @@ static aidl_dev::CameraMetadata buildCaptureResultMeta(int64_t ts_ns, bool is_fr
 // ============================================================================
 class V4L2CamEngine {
 public:
+    enum class BayerOrder { GBRG, GRBG, RGGB };
+
     struct SensorSpec {
         bool is_front;
         const char* entity_prefix;
@@ -406,7 +408,7 @@ public:
         uint32_t rgb_h;
         uint32_t mbus_code;
         uint32_t v4l2_pixfmt;
-        bool is_rggb;
+        BayerOrder bayer;
         bool rot180;
         int exp_min;
         int exp_max;
@@ -421,14 +423,14 @@ public:
     static constexpr SensorSpec kRearSpec = {
         false, "hi846", 1632, 1224, 816, 612,
         MEDIA_BUS_FMT_SGBRG10_1X10, V4L2_PIX_FMT_SGBRG10P,
-        false, true,
+        BayerOrder::GBRG, true,
         40, 2500, 1800, 160,
         0, 240, 16, 64
     };
     static constexpr SensorSpec kFrontSpec = {
         true, "s5k3p9sp", 2320, 1744, 1160, 872,
         MEDIA_BUS_FMT_SRGGB10_1X10, V4L2_PIX_FMT_SRGGB10P,
-        true, false,
+        BayerOrder::GRBG, false,
         16, 1840, 900, 120,
         32, 512, 24, 64
     };
@@ -553,12 +555,16 @@ private:
                 int c11_1 = ((int(p1[3]) << 2) | ((l1 >> 6) & 3));
 
                 int r_0, g_0, b_0, r_1, g_1, b_1;
-                if (sp.is_rggb) {
+                if (sp.bayer == BayerOrder::RGGB) {
                     // RGGB: row0 = R G, row1 = G B
                     r_0 = c00_0; g_0 = (c01_0 + c10_0) >> 1; b_0 = c11_0;
                     r_1 = c00_1; g_1 = (c01_1 + c10_1) >> 1; b_1 = c11_1;
+                } else if (sp.bayer == BayerOrder::GRBG) {
+                    // GRBG: row0 = G R, row1 = B G (verified on OPPO PCHM30 S5K3P9SP)
+                    g_0 = (c00_0 + c11_0) >> 1; r_0 = c01_0; b_0 = c10_0;
+                    g_1 = (c00_1 + c11_1) >> 1; r_1 = c01_1; b_1 = c10_1;
                 } else {
-                    // GBRG: row0 = G B, row1 = R G
+                    // GBRG: row0 = G B, row1 = R G (verified on OPPO PCHM30 HI846)
                     g_0 = (c00_0 + c11_0) >> 1; b_0 = c01_0; r_0 = c10_0;
                     g_1 = (c00_1 + c11_1) >> 1; b_1 = c01_1; r_1 = c10_1;
                 }

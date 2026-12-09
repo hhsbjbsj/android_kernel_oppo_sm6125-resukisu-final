@@ -609,7 +609,7 @@ static int s5k3p9sp_set_ctrl(struct v4l2_ctrl *ctrl)
 		ret = s5k3p9sp_write_reg16(client, S5K3P9SP_REG_ANALOGUE_GAIN, (u16)ctrl->val);
 		break;
 	default:
-		ret = -EINVAL;
+		ret = 0;
 		break;
 	}
 
@@ -818,15 +818,21 @@ static int s5k3p9sp_probe(struct i2c_client *client)
 	if (ctrl)
 		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 
-	v4l2_ctrl_new_std(&s->ctrl_handler, &s5k3p9sp_ctrl_ops,
-			  V4L2_CID_PIXEL_RATE, S5K3P9SP_PIXEL_RATE,
-			  S5K3P9SP_PIXEL_RATE, 1, S5K3P9SP_PIXEL_RATE);
-	v4l2_ctrl_new_std(&s->ctrl_handler, &s5k3p9sp_ctrl_ops,
-			  V4L2_CID_HBLANK, S5K3P9SP_LLP - S5K3P9SP_WIDTH,
-			  S5K3P9SP_LLP - S5K3P9SP_WIDTH, 1, S5K3P9SP_LLP - S5K3P9SP_WIDTH);
-	v4l2_ctrl_new_std(&s->ctrl_handler, &s5k3p9sp_ctrl_ops,
-			  V4L2_CID_VBLANK, S5K3P9SP_FLL - S5K3P9SP_HEIGHT,
-			  S5K3P9SP_FLL - S5K3P9SP_HEIGHT, 1, S5K3P9SP_FLL - S5K3P9SP_HEIGHT);
+	ctrl = v4l2_ctrl_new_std(&s->ctrl_handler, &s5k3p9sp_ctrl_ops,
+				 V4L2_CID_PIXEL_RATE, S5K3P9SP_PIXEL_RATE,
+				 S5K3P9SP_PIXEL_RATE, 1, S5K3P9SP_PIXEL_RATE);
+	if (ctrl)
+		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	ctrl = v4l2_ctrl_new_std(&s->ctrl_handler, &s5k3p9sp_ctrl_ops,
+				 V4L2_CID_HBLANK, S5K3P9SP_LLP - S5K3P9SP_WIDTH,
+				 S5K3P9SP_LLP - S5K3P9SP_WIDTH, 1, S5K3P9SP_LLP - S5K3P9SP_WIDTH);
+	if (ctrl)
+		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+	ctrl = v4l2_ctrl_new_std(&s->ctrl_handler, &s5k3p9sp_ctrl_ops,
+				 V4L2_CID_VBLANK, S5K3P9SP_FLL - S5K3P9SP_HEIGHT,
+				 S5K3P9SP_FLL - S5K3P9SP_HEIGHT, 1, S5K3P9SP_FLL - S5K3P9SP_HEIGHT);
+	if (ctrl)
+		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
 	s->exposure = v4l2_ctrl_new_std(&s->ctrl_handler, &s5k3p9sp_ctrl_ops,
 					V4L2_CID_EXPOSURE, 4, S5K3P9SP_FLL - 8, 1, 900);
 	s->gain = v4l2_ctrl_new_std(&s->ctrl_handler, &s5k3p9sp_ctrl_ops,

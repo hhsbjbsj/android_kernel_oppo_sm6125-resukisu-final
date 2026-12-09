@@ -33,6 +33,10 @@
 	qcom,board-id = <34 0>;
 	oppo,dtsi_no = <19021>;
 
+	aliases {
+		serial1 = &uart9;
+	};
+
 	firmware {
 		android {
 			compatible = "android,firmware";

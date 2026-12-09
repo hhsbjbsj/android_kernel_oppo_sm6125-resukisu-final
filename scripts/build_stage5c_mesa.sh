@@ -51,6 +51,78 @@ open(p, "w").write(s.replace(needle, patch, 1))
 print("Patched u_gralloc.c cleanly!")
 PYEOF
 
+echo "=== Patching Mesa tu_image.cc to support Android 17 deferred VkNativeBufferANDROID in tu_BindImageMemory2 ==="
+python3 - <<'PYEOF'
+p = "/tmp/mesa/src/freedreno/vulkan/tu_image.cc"
+s = open(p).read()
+needle = """      } else {
+         image->bo = NULL;
+         image->map = NULL;
+         image->iova = 0;
+      }"""
+patch = """      } else {
+#if DETECT_OS_ANDROID
+         const VkNativeBufferANDROID *anb =
+            vk_find_struct_const(pBindInfos[i].pNext, NATIVE_BUFFER_ANDROID);
+         if (anb && anb->handle && anb->handle->numFds > 0) {
+            VkImageCreateInfo fake_ci = {};
+            fake_ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            fake_ci.pNext = anb;
+            fake_ci.flags = image->vk.create_flags;
+            fake_ci.imageType = image->vk.image_type;
+            fake_ci.format = image->vk.format;
+            fake_ci.extent = image->vk.extent;
+            fake_ci.mipLevels = image->vk.mip_levels;
+            fake_ci.arrayLayers = image->vk.array_layers;
+            fake_ci.samples = (VkSampleCountFlagBits)image->vk.samples;
+            fake_ci.tiling = image->vk.tiling;
+            fake_ci.usage = image->vk.usage;
+
+            VkImageDrmFormatModifierExplicitCreateInfoEXT eci;
+            VkSubresourceLayout a_plane_layouts[TU_MAX_PLANE_COUNT];
+            VkResult r = vk_android_get_anb_layout(&fake_ci, &eci, a_plane_layouts,
+                                                   TU_MAX_PLANE_COUNT);
+            if (r != VK_SUCCESS) {
+               if (status)
+                  *status->pResult = r;
+               return r;
+            }
+            memset(image->layout, 0, sizeof(image->layout));
+            image->total_size = 0;
+            image->force_linear_tile = false;
+            image->ubwc_enabled = false;
+            r = TU_CALLX(device, tu_image_update_layout)(device, image,
+                                                         eci.drmFormatModifier,
+                                                         a_plane_layouts);
+            if (r != VK_SUCCESS) {
+               if (status)
+                  *status->pResult = r;
+               return r;
+            }
+            if (image->vk.anb_memory != VK_NULL_HANDLE) {
+               device->vk.dispatch_table.FreeMemory(_device, image->vk.anb_memory,
+                                                    &device->vk.alloc);
+               image->vk.anb_memory = VK_NULL_HANDLE;
+            }
+            r = vk_android_import_anb(&device->vk, &fake_ci, &device->vk.alloc,
+                                      &image->vk);
+            if (r != VK_SUCCESS) {
+               if (status)
+                  *status->pResult = r;
+               return r;
+            }
+            continue;
+         }
+#endif
+         image->bo = NULL;
+         image->map = NULL;
+         image->iova = 0;
+      }"""
+assert needle in s, "needle not found in tu_image.cc"
+open(p, "w").write(s.replace(needle, patch, 1))
+print("Patched tu_image.cc deferred VkNativeBufferANDROID cleanly!")
+PYEOF
+
 echo "=== Building pchm30_vk_probe (ARM64) ==="
 "$TOOLCHAIN/aarch64-linux-android${API}-clang++" -std=c++20 -O2 -Wall -Wextra \
   -static-libstdc++ userspace/pchm30_vk_probe/main.cpp -ldl \

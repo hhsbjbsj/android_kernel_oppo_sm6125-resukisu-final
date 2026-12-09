@@ -1253,7 +1253,7 @@
 			      <0x05c30800 0x400>,
 			      <0x05c30c00 0x400>,
 			      <0x05c31000 0xc00>,
-			      <0x05c00020 0x4>,
+			      <0x05c00020 0x10>,
 			      <0x05c10000 0x4000>,
 			      <0x05c14000 0x4000>;
 			reg-names = "csiphy0",
@@ -1378,9 +1378,16 @@
 				      "csi_vfe1",
 				      "vfe1_ahb",
 				      "vfe1_stream";
+			assigned-clocks = <&gcc GCC_CAMSS_AHB_CLK_SRC>,
+					  <&gcc GCC_CAMSS_CSIPHY_CLK_SRC>,
+					  <&gcc GCC_CAMSS_CSI0PHYTIMER_CLK_SRC>,
+					  <&gcc GCC_CAMSS_CSI1PHYTIMER_CLK_SRC>,
+					  <&gcc GCC_CAMSS_CSI2PHYTIMER_CLK_SRC>;
+			assigned-clock-rates = <80000000>, <200000000>,
+					       <268800000>, <268800000>, <268800000>;
 			vdda-supply = <&vreg_l18a>;
 			vdd_sec-supply = <&vreg_l18a>;
-			iommus = <&apps_smmu 0x420 0x0>;
+			iommus = <&apps_smmu 0x420 0x0>, <&apps_smmu 0x421 0x2>;
 			status = "okay";
 
 			ports {

@@ -185,6 +185,14 @@
 };
 
 &spmi_bus {
+	pmic@2 {
+		pmi632_battery: battery@4800 {
+			compatible = "oppo,pchm30-pmi632-battery";
+			reg = <0x4800>;
+			status = "okay";
+		};
+	};
+
 	pmic@3 {
 		vibrator@5700 {
 			status = "okay";
@@ -289,11 +297,13 @@
 		vreg_l16a: l16 {
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1904000>;
+			regulator-allow-set-load;
 		};
 
 		vreg_l17a: l17 {
 			regulator-min-microvolt = <1248000>;
 			regulator-max-microvolt = <1304000>;
+			regulator-allow-set-load;
 		};
 
 		vreg_l18a: l18 {
@@ -327,6 +337,7 @@
 		vreg_l23a: l23 {
 			regulator-min-microvolt = <3000000>;
 			regulator-max-microvolt = <3400000>;
+			regulator-allow-set-load;
 		};
 
 		vreg_l24a: l24 {
@@ -379,6 +390,26 @@
 
 &qupv3_id_1 {
 	status = "okay";
+
+	uart9: serial@4c90000 {
+		compatible = "qcom,geni-uart";
+		reg = <0x04c90000 0x4000>;
+		clocks = <&gcc 155>;
+		clock-names = "se";
+		interrupts = <GIC_SPI 312 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&bt_uart_ctsrx &bt_uart_rts &bt_uart_tx>;
+		status = "okay";
+
+		bluetooth {
+			compatible = "qcom,wcn3990-bt";
+			vddio-supply = <&vreg_l9a>;
+			vddxo-supply = <&vreg_l16a>;
+			vddrf-supply = <&vreg_l17a>;
+			vddch0-supply = <&vreg_l23a>;
+			max-speed = <3200000>;
+		};
+	};
 };
 
 &i2c1 {
@@ -417,8 +448,29 @@
 };
 
 &tlmm {
-	/* OPPO PCHM30 (19021): TZ/XPU-protected QUP SE GPIOs (FP SPI 0..3, SE9 10..13, SE3 14..15, SE8 18..21, SE5 22..25, SE6 30..33; SE7 28..29 owned by Linux i2c7) */
-	gpio-reserved-ranges = <0 4>, <10 4>, <14 2>, <18 4>, <22 4>, <30 4>;
+	/* OPPO PCHM30 (19021): TZ/XPU-protected QUP SE GPIOs (FP SPI 0..3, SE3 14..15, SE8 18..21, SE5 22..25, SE6 30..33; SE9 10..13 = BT UART9, SE7 28..29 = i2c7) */
+	gpio-reserved-ranges = <0 4>, <14 2>, <18 4>, <22 4>, <30 4>;
+
+	bt_uart_ctsrx: bt-uart-ctsrx-state {
+		pins = "gpio10", "gpio13";
+		function = "qup14";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	bt_uart_rts: bt-uart-rts-state {
+		pins = "gpio11";
+		function = "qup14";
+		drive-strength = <2>;
+		bias-pull-down;
+	};
+
+	bt_uart_tx: bt-uart-tx-state {
+		pins = "gpio12";
+		function = "qup14";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
 
 	ts_int_active: ts-int-active-state {
 		pins = "gpio88";

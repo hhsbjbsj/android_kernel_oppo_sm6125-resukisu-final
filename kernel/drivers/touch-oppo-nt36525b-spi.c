@@ -730,6 +730,26 @@ void oppo_nt36525b_ts_notify_panel_on(void)
 }
 EXPORT_SYMBOL_GPL(oppo_nt36525b_ts_notify_panel_on);
 
+void oppo_nt36525b_ts_notify_panel_off(void)
+{
+	struct oppo_nt36525b_ts *ts = READ_ONCE(g_nvt_ts);
+
+	if (!ts)
+		return;
+
+	cancel_work_sync(&ts->reload_work);
+	mutex_lock(&ts->fw_lock);
+	if (ts->irq_enabled) {
+		disable_irq(ts->spi->irq);
+		ts->irq_enabled = false;
+	}
+	mutex_lock(&ts->spi_lock);
+	ts->fw_ready = false;
+	mutex_unlock(&ts->spi_lock);
+	mutex_unlock(&ts->fw_lock);
+}
+EXPORT_SYMBOL_GPL(oppo_nt36525b_ts_notify_panel_off);
+
 static void nvt_fw_cb(const struct firmware *fw, void *context)
 {
 	struct oppo_nt36525b_ts *ts = context;

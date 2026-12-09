@@ -271,6 +271,40 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             )
         print("[PASS] Staged drivers/input/touchscreen/touch-oppo-nt36525b-spi.c (built-in via CONFIG_TOUCHSCREEN_NOVATEK_NVT_TS=y)")
 
+    # 4c. Stage read-only PMI632 SMB5/QGauge battery & USB power_supply driver (built-in via CONFIG_POWER_SUPPLY=y -> zero Kconfig/ccache churn!)
+    batt_src = repo_root / "kernel/drivers/power-oppo-pmi632-battery.c"
+    if batt_src.is_file():
+        batt_dir = kernel_dir / "drivers/power/supply"
+        shutil.copy2(batt_src, batt_dir / "power-oppo-pmi632-battery.c")
+        bmk = batt_dir / "Makefile"
+        bmk_text = bmk.read_text(encoding="utf-8")
+        if "power-oppo-pmi632-battery.o" not in bmk_text:
+            bmk.write_text(
+                bmk_text.rstrip() + "\nobj-$(CONFIG_POWER_SUPPLY) += power-oppo-pmi632-battery.o\n",
+                encoding="utf-8",
+            )
+        print("[PASS] Staged drivers/power/supply/power-oppo-pmi632-battery.c (built-in via CONFIG_POWER_SUPPLY=y)")
+
+    # 4d. Allow Android 17 wificond NL80211_CMD_TRIGGER_SCAN on WCN3990 ath10k_snoc:
+    #     gracefully strip NL80211_SCAN_FLAG_RANDOM_ADDR when wiphy lacks random-MAC scan feature instead of -EOPNOTSUPP (95)!
+    nl80211_c = kernel_dir / "net/wireless/nl80211.c"
+    if nl80211_c.is_file():
+        nl_text = nl80211_c.read_text(encoding="utf-8")
+        if "pchm30_strip_rand_mac" not in nl_text:
+            pat = re.compile(r"(\*flags\s*=\s*nla_get_u32\(attrs\[NL80211_ATTR_SCAN_FLAGS\]\);\s*\n)")
+            m_nl = pat.search(nl_text)
+            if not m_nl:
+                raise SystemExit("[FATAL] Could not locate NL80211_ATTR_SCAN_FLAGS parse in net/wireless/nl80211.c")
+            patch_nl = (
+                "\t/* pchm30_strip_rand_mac: strip unsupported RANDOM_ADDR flag so Android wificond scans succeed on ath10k_snoc */\n"
+                "\tif ((*flags & NL80211_SCAN_FLAG_RANDOM_ADDR) &&\n"
+                "\t    !(wiphy->features & (is_sched_scan ? NL80211_FEATURE_SCHED_SCAN_RANDOM_MAC_ADDR : NL80211_FEATURE_SCAN_RANDOM_MAC_ADDR)))\n"
+                "\t\t*flags &= ~NL80211_SCAN_FLAG_RANDOM_ADDR;\n"
+            )
+            nl_text = nl_text[: m_nl.end()] + patch_nl + nl_text[m_nl.end() :]
+            nl80211_c.write_text(nl_text, encoding="utf-8")
+            print("[PASS] Patched net/wireless/nl80211.c to strip unsupported NL80211_SCAN_FLAG_RANDOM_ADDR gracefully")
+
     # 5. Guard SM6125 OSM LUT row 0 (300MHz GPLL0/2) against 0 kHz -> unblocks Gold cluster CPU4..7 policy4!
     cpufreq_c = kernel_dir / "drivers/cpufreq/qcom-cpufreq-hw.c"
     if cpufreq_c.is_file():

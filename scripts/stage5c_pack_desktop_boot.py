@@ -76,6 +76,7 @@ def patch_vendor_manifest(xml_text: str) -> bytes:
             or "android.hardware.gatekeeper" in block
             or "android.hardware.soundtrigger" in block
             or "android.hardware.camera.provider" in block
+            or "<name>android.hardware.bluetooth</name>" in block
         ):
             return ""
         return block
@@ -115,6 +116,14 @@ def patch_vendor_manifest(xml_text: str) -> bytes:
         <version>3</version>
         <interface>
             <name>ISoundTriggerHw</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.bluetooth</name>
+        <version>1</version>
+        <interface>
+            <name>IBluetoothHci</name>
             <instance>default</instance>
         </interface>
     </hal>
@@ -203,12 +212,19 @@ on init
     exec - root root -- /system/bin/sleep 1
     start pchm30_drm_allocator
     start pchm30_soft_soundtrigger
+    start pchm30_bt_hci
 
 on post-fs
     stop vendor.qrtr-ns
     stop vendor.per_mgr
     stop vendor.per_proxy
     stop vendor.hvdcp_opti
+    stop vendor.adsprpcd
+    stop vendor.adsprpcd_audiopd
+    stop vendor.adsprpcd_sensorspd
+    stop vendor.cdsprpcd
+    stop vendor.dspservice
+    stop vendor.sensors.qti
     start pchm30_qcom_daemons
 
 on post-fs-data
@@ -219,6 +235,12 @@ on boot
     stop vendor.per_mgr
     stop vendor.per_proxy
     stop vendor.hvdcp_opti
+    stop vendor.adsprpcd
+    stop vendor.adsprpcd_audiopd
+    stop vendor.adsprpcd_sensorspd
+    stop vendor.cdsprpcd
+    stop vendor.dspservice
+    stop vendor.sensors.qti
     exec - root root -- /system/bin/sh /dev/hal612/fix_ram_data.sh
 
 on property:init.svc.vendor.qrtr-ns=running
@@ -230,6 +252,24 @@ on property:init.svc.vendor.per_mgr=running
 
 on property:init.svc.vendor.hvdcp_opti=running
     stop vendor.hvdcp_opti
+
+on property:init.svc.vendor.adsprpcd=running
+    stop vendor.adsprpcd
+
+on property:init.svc.vendor.adsprpcd_audiopd=running
+    stop vendor.adsprpcd_audiopd
+
+on property:init.svc.vendor.adsprpcd_sensorspd=running
+    stop vendor.adsprpcd_sensorspd
+
+on property:init.svc.vendor.cdsprpcd=running
+    stop vendor.cdsprpcd
+
+on property:init.svc.vendor.dspservice=running
+    stop vendor.dspservice
+
+on property:init.svc.vendor.sensors.qti=running
+    stop vendor.sensors.qti
 
 on property:sys.usb.configfs=1
     setprop sys.usb.controller 4e00000.dwc3
@@ -275,6 +315,13 @@ service pchm30_soft_soundtrigger /dev/hal612/pchm30_soft_soundtrigger
     class early_hal
     user root
     group system audio
+    seclabel u:r:init:s0
+    stdio_to_kmsg
+
+service pchm30_bt_hci /dev/hal612/pchm30_bt_hci
+    class hal
+    user root
+    group bluetooth net_bt_admin system
     seclabel u:r:init:s0
     stdio_to_kmsg
 
@@ -351,11 +398,11 @@ chmod 0755 /vendor/lib64/hw /vendor/lib/hw 2>/dev/null
 rm -f /vendor/lib/hw/*soundtrigger* /vendor/lib64/hw/*soundtrigger* /vendor/lib/hw/*sound_trigger* /vendor/lib64/hw/*sound_trigger* 2>/dev/null
 echo "[pchm30_setup_fw_early] overlay64/32 mounted: $(ls /vendor/lib64/hw/mapper.pchm30.so /vendor/lib64/hw/vulkan.adreno.so 2>&1)" > /dev/kmsg
 
-# 2. Stage GPU (a630_sqe.fw, a610_zap.*) & Touch (FW_NF_NT36525B_BOE.bin) firmware symlinks
-#    BEFORE allocator / SurfaceFlinger / Turnip opens /dev/dri/renderD128!
-mkdir -p /dev/fw612/qcom /dev/fw612/tp/19021 /dev/fw612/ath10k/WCN3990/hw1.0 2>/dev/null
+# 2. Stage GPU (a630_sqe.fw, a610_zap.*), Touch (FW_NF_NT36525B_BOE.bin), Wi-Fi, & BT firmware
+mkdir -p /dev/fw612/qcom /dev/fw612/qca /dev/fw612/tp/19021 /dev/fw612/ath10k/WCN3990/hw1.0 2>/dev/null
 ln -sf /vendor/firmware/* /dev/fw612/qcom/ 2>/dev/null
 ln -sf /vendor/firmware/* /dev/fw612/ 2>/dev/null
+ln -sf /vendor/bt_firmware/image/* /dev/fw612/qca/ 2>/dev/null
 if [ -f /dev/hal612/FW_NF_NT36525B_BOE.bin ]; then
     cp /dev/hal612/FW_NF_NT36525B_BOE.bin /dev/fw612/tp/19021/FW_NF_NT36525B_BOE.bin 2>/dev/null
 elif [ -f /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin ]; then
@@ -364,6 +411,12 @@ fi
 cp /dev/hal612/firmware-5.bin /dev/fw612/ath10k/WCN3990/hw1.0/firmware-5.bin 2>/dev/null
 cp /dev/hal612/board-2.bin    /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev/null
 echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
+# CRITICAL: Prevent Android system_suspend from entering broken SM6125 mem deep-sleep on screen-off!
+# (Display still turns OFF/ON cleanly via DRM atomic modeset, zero power-button reboot!)
+echo pchm30_no_deep_sleep > /sys/power/wake_lock 2>/dev/null
+# CRITICAL: Provide /dev/wlan node expected by vendor android.hardware.wifi@1.0-service
+touch /dev/wlan 2>/dev/null
+chmod 0666 /dev/wlan 2>/dev/null
 # CRITICAL: Keep SPI2 (4a88000.spi) awake so spi-geni-qcom never selects sleep pinctrl
 # and pulls NT36525B SPI_CS (gpio9) LOW after 250ms idle (which trips NT36525B WDT 0xFD/0xFE!)
 echo on > /sys/devices/platform/soc/4ac0000.geniqup/4a88000.spi/power/control 2>/dev/null
@@ -396,7 +449,7 @@ START_QCOM_DAEMONS_SH = """\
 # Safe RAM-only QCOM daemons (pd-mapper + tqftpserv + rmtfs -r) + 3 DSPs + WCN3990 Wi-Fi + NT36525B touch
 # Runs in foreground via `wait` so Android init NEVER kills child daemons on script exit!
 BYNAME=/dev/block/platform/soc/4804000.ufshc/by-name
-mkdir -p /dev/rmtfs_ro /dev/fw612/ath10k/WCN3990/hw1.0 /dev/fw612/qcom /dev/fw612/tp/19021 /var/lib/tqftpserv 2>/dev/null
+mkdir -p /dev/rmtfs_ro /dev/fw612/ath10k/WCN3990/hw1.0 /dev/fw612/qcom /dev/fw612/qca /dev/fw612/tp/19021 /var/lib/tqftpserv 2>/dev/null
 
 # Wait briefly for /vendor/firmware_mnt (vfat RO) to be mounted by fs_mgr
 i=0
@@ -414,6 +467,7 @@ dd if="$BYNAME/fsc"      of=/dev/rmtfs_ro/fsc      bs=1M 2>/dev/null
 ln -sf /vendor/firmware_mnt/image/* /dev/fw612/ 2>/dev/null
 ln -sf /vendor/firmware/* /dev/fw612/qcom/ 2>/dev/null
 ln -sf /vendor/firmware/* /dev/fw612/ 2>/dev/null
+ln -sf /vendor/bt_firmware/image/* /dev/fw612/qca/ 2>/dev/null
 if [ -f /dev/hal612/FW_NF_NT36525B_BOE.bin ]; then
     cp /dev/hal612/FW_NF_NT36525B_BOE.bin /dev/fw612/tp/19021/FW_NF_NT36525B_BOE.bin 2>/dev/null
 elif [ -f /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin ]; then
@@ -450,9 +504,9 @@ echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
     settings put global stay_on_while_plugged_in 7 2>/dev/null
     settings put system screen_off_timeout 600000 2>/dev/null
     settings put system screen_brightness_mode 0 2>/dev/null
-    settings put system screen_brightness_float 0.75 2>/dev/null
-    settings put system screen_brightness 200 2>/dev/null
-    echo 1500 > /sys/class/backlight/5e94000.dsi.0/brightness 2>/dev/null
+    settings put system screen_brightness_float 0.83 2>/dev/null
+    settings put system screen_brightness 1700 2>/dev/null
+    echo 1700 > /sys/class/backlight/5e94000.dsi.0/brightness 2>/dev/null
     if [ -w /sys/bus/spi/devices/spi0.0/load_fw ] && ! grep -q 'ready=1' /sys/bus/spi/devices/spi0.0/fw_info 2>/dev/null; then
         echo 1 > /sys/bus/spi/devices/spi0.0/load_fw 2>/dev/kmsg
     fi
@@ -496,6 +550,7 @@ BIND_MOUNTS_TXT = """\
 /dev/hal612/empty.rc                /system/vendor/etc/init/android.hardware.graphics.composer@2.4-service.rc
 /dev/hal612/empty.rc                /system/vendor/etc/init/vendor.qti.rmt_storage.rc
 /dev/hal612/empty.rc                /system/vendor/etc/init/android.hardware.camera.provider@2.4-service.rc
+/dev/hal612/empty.rc                /system/vendor/etc/init/android.hardware.bluetooth@1.0-service-qti.rc
 /dev/hal612/empty.rc                /system/vendor/etc/init/qseecomd.rc
 /dev/hal612/empty.rc                /system/vendor/etc/init/dataqti.rc
 /dev/hal612/empty.rc                /system/vendor/etc/init/init.time_daemon.rc
@@ -577,6 +632,9 @@ def main() -> None:
     add_file("hal612/pchm30_drm_allocator", (args.gfx_hal_dir / "pchm30_drm_allocator").read_bytes(), 0o100755)
     add_file("hal612/pchm30_drm_hwc3", (args.gfx_hal_dir / "pchm30_drm_hwc3").read_bytes(), 0o100755)
     add_file("hal612/pchm30_soft_soundtrigger", (args.gfx_hal_dir / "pchm30_soft_soundtrigger").read_bytes(), 0o100755)
+    bt_hci_bin = args.gfx_hal_dir / "pchm30_bt_hci"
+    if bt_hci_bin.is_file():
+        add_file("hal612/pchm30_bt_hci", bt_hci_bin.read_bytes(), 0o100755)
 
     # QCOM Wi-Fi / DSP daemons + WCN3990 firmware
     for tool in ("rmtfs", "tqftpserv", "pd-mapper"):

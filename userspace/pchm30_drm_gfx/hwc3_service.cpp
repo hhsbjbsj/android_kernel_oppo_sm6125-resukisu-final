@@ -343,7 +343,7 @@ class DrmDisplay {
             need_modeset_ = true;
         } else {
             need_modeset_ = true;
-            if (last_brightness_ <= 0.0f) last_brightness_ = 0.75f;
+            if (last_brightness_ <= 0.0f) last_brightness_ = 0.85f;
         }
         return true;
     }
@@ -512,7 +512,7 @@ class DrmDisplay {
 
         if (need_modeset_) {
             need_modeset_ = false;
-            float bl = (last_brightness_ > 0.0f) ? last_brightness_ : 0.75f;
+            float bl = (last_brightness_ > 0.0f) ? last_brightness_ : 0.85f;
             setBrightness(bl);
             ALOGI("DRM atomic modeset succeeded! (%ux%u@60Hz fb=%u bl=%.2f)",
                   width_, height_, buf.fb_id, bl);
@@ -593,7 +593,7 @@ class DrmDisplay {
 
     std::string backlight_path_;
     int max_brightness_ = 2047;
-    float last_brightness_ = 0.75f;
+    float last_brightness_ = 0.85f;
     bool power_on_ = true;
     bool need_modeset_ = true;
     uint64_t frame_count_ = 0;

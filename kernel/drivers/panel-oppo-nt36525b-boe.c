@@ -28,8 +28,12 @@
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
 
-/* Strong definition in touch-oppo-nt36525b-spi.c (same TDDI chip shares LCD reset GPIO90) */
+/* Strong definitions in touch-oppo-nt36525b-spi.c (same TDDI chip shares LCD reset GPIO90) */
 void __weak oppo_nt36525b_ts_notify_panel_on(void)
+{
+}
+
+void __weak oppo_nt36525b_ts_notify_panel_off(void)
 {
 }
 
@@ -325,6 +329,7 @@ static int oppo_nt36525b_disable(struct drm_panel *panel)
 	oppo_nt36525b_send_brightness_locked(ctx, 0, false);
 	ctx->enabled = false;
 	mutex_unlock(&ctx->lock);
+	oppo_nt36525b_ts_notify_panel_off();
 	return 0;
 }
 

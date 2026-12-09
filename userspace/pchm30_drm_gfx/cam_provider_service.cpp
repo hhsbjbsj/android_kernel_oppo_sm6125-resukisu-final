@@ -167,21 +167,25 @@ static aidl_dev::CameraMetadata buildStaticCharacteristics(bool is_front) {
     mb.addI32(ANDROID_REQUEST_PARTIAL_RESULT_COUNT, {1});
     mb.addU8(ANDROID_REQUEST_PIPELINE_MAX_DEPTH, {4});
 
-    // Lens & sensor geometry (HI846 8MP binned 1632x1224 -> 816x612 fast SoftISP, upscaled cleanly to 1632x1224)
+    // Lens & sensor geometry
+    // Rear (internal/0): HI846 8MP binned 1632x1224 -> 816x612 SoftISP
+    // Front (internal/1): S5K3P9SP 16MP binned 2320x1744 -> 1160x872 SoftISP
+    const int32_t sens_w = is_front ? 2320 : 1632;
+    const int32_t sens_h = is_front ? 1744 : 1224;
     mb.addU8(ANDROID_LENS_FACING, {uint8_t(is_front ? ANDROID_LENS_FACING_FRONT : ANDROID_LENS_FACING_BACK)});
-    mb.addF32(ANDROID_LENS_INFO_AVAILABLE_APERTURES, {2.3f});
-    mb.addF32(ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS, {1.66f});
+    mb.addF32(ANDROID_LENS_INFO_AVAILABLE_APERTURES, {is_front ? 2.0f : 2.3f});
+    mb.addF32(ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS, {is_front ? 3.41f : 1.66f});
     mb.addF32(ANDROID_LENS_INFO_AVAILABLE_FILTER_DENSITIES, {0.0f});
     mb.addU8(ANDROID_LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION, {ANDROID_LENS_OPTICAL_STABILIZATION_MODE_OFF});
     mb.addF32(ANDROID_LENS_INFO_HYPERFOCAL_DISTANCE, {0.5f});
-    mb.addF32(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE, {0.0f}); // Fixed focus ultrawide
+    mb.addF32(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE, {0.0f}); // Fixed focus
     mb.addU8(ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION, {ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED});
 
     mb.addI32(ANDROID_SENSOR_ORIENTATION, {is_front ? 270 : 90});
-    mb.addI32(ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE, {0, 0, 1632, 1224});
-    mb.addI32(ANDROID_SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE, {0, 0, 1632, 1224});
-    mb.addI32(ANDROID_SENSOR_INFO_PIXEL_ARRAY_SIZE, {1632, 1224});
-    mb.addF32(ANDROID_SENSOR_INFO_PHYSICAL_SIZE, {3.67f, 2.75f});
+    mb.addI32(ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE, {0, 0, sens_w, sens_h});
+    mb.addI32(ANDROID_SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE, {0, 0, sens_w, sens_h});
+    mb.addI32(ANDROID_SENSOR_INFO_PIXEL_ARRAY_SIZE, {sens_w, sens_h});
+    mb.addF32(ANDROID_SENSOR_INFO_PHYSICAL_SIZE, {is_front ? 4.64f : 3.67f, is_front ? 3.49f : 2.75f});
     mb.addI32(ANDROID_SENSOR_INFO_SENSITIVITY_RANGE, {100, 1600});
     mb.addI64(ANDROID_SENSOR_INFO_EXPOSURE_TIME_RANGE, {100000LL, 100000000LL});
     mb.addI64(ANDROID_SENSOR_INFO_MAX_FRAME_DURATION, {100000000LL});
@@ -190,9 +194,14 @@ static aidl_dev::CameraMetadata buildStaticCharacteristics(bool is_front) {
     mb.addI32(ANDROID_SENSOR_AVAILABLE_TEST_PATTERN_MODES, {ANDROID_SENSOR_TEST_PATTERN_MODE_OFF});
 
     // Supported stream configurations (format, width, height, OUTPUT=0)
-    const int32_t sizes[][2] = {
-        {1632, 1224}, {1280, 960}, {1280, 720}, {800, 600}, {640, 480}, {320, 240}
-    };
+    std::vector<std::pair<int32_t, int32_t>> sizes;
+    if (is_front) sizes.push_back({2320, 1744});
+    sizes.push_back({1632, 1224});
+    sizes.push_back({1280, 960});
+    sizes.push_back({1280, 720});
+    sizes.push_back({800, 600});
+    sizes.push_back({640, 480});
+    sizes.push_back({320, 240});
     const int32_t fmts[] = {
         PCHM30_FMT_IMPLEMENTATION_DEFINED, // 34
         PCHM30_FMT_YCBCR_420_888,          // 35
@@ -204,18 +213,18 @@ static aidl_dev::CameraMetadata buildStaticCharacteristics(bool is_front) {
     for (int32_t f : fmts) {
         for (const auto& s : sizes) {
             stream_cfgs.push_back(f);
-            stream_cfgs.push_back(s[0]);
-            stream_cfgs.push_back(s[1]);
+            stream_cfgs.push_back(s.first);
+            stream_cfgs.push_back(s.second);
             stream_cfgs.push_back(ANDROID_SCALER_AVAILABLE_STREAM_CONFIGURATIONS_OUTPUT);
 
             min_durs.push_back(f);
-            min_durs.push_back(s[0]);
-            min_durs.push_back(s[1]);
+            min_durs.push_back(s.first);
+            min_durs.push_back(s.second);
             min_durs.push_back(33333333LL); // 30fps
 
             stall_durs.push_back(f);
-            stall_durs.push_back(s[0]);
-            stall_durs.push_back(s[1]);
+            stall_durs.push_back(s.first);
+            stall_durs.push_back(s.second);
             stall_durs.push_back(f == PCHM30_FMT_BLOB ? 50000000LL : 0LL);
         }
     }
@@ -316,7 +325,7 @@ static aidl_dev::CameraMetadata buildStaticCharacteristics(bool is_front) {
     return mb.build();
 }
 
-static aidl_dev::CameraMetadata buildDefaultRequest(aidl_dev::RequestTemplate tpl) {
+static aidl_dev::CameraMetadata buildDefaultRequest(aidl_dev::RequestTemplate tpl, bool is_front) {
     MetaBuilder mb(64, 2048);
     uint8_t intent = ANDROID_CONTROL_CAPTURE_INTENT_PREVIEW;
     switch (tpl) {
@@ -344,12 +353,12 @@ static aidl_dev::CameraMetadata buildDefaultRequest(aidl_dev::RequestTemplate tp
     mb.addI32(ANDROID_JPEG_ORIENTATION, {0});
     mb.addI32(ANDROID_JPEG_THUMBNAIL_SIZE, {0, 0});
     mb.addU8(ANDROID_JPEG_THUMBNAIL_QUALITY, {80});
-    mb.addI32(ANDROID_SCALER_CROP_REGION, {0, 0, 1632, 1224});
+    mb.addI32(ANDROID_SCALER_CROP_REGION, {0, 0, is_front ? 2320 : 1632, is_front ? 1744 : 1224});
     mb.addU8(ANDROID_STATISTICS_FACE_DETECT_MODE, {ANDROID_STATISTICS_FACE_DETECT_MODE_OFF});
     return mb.build();
 }
 
-static aidl_dev::CameraMetadata buildCaptureResultMeta(int64_t ts_ns) {
+static aidl_dev::CameraMetadata buildCaptureResultMeta(int64_t ts_ns, bool is_front) {
     MetaBuilder mb(64, 2048);
     mb.addI64(ANDROID_SENSOR_TIMESTAMP, {ts_ns});
     mb.addI64(ANDROID_SENSOR_EXPOSURE_TIME, {16000000LL});
@@ -372,9 +381,9 @@ static aidl_dev::CameraMetadata buildCaptureResultMeta(int64_t ts_ns) {
     mb.addU8(ANDROID_FLASH_MODE, {ANDROID_FLASH_MODE_OFF});
     mb.addU8(ANDROID_FLASH_STATE, {ANDROID_FLASH_STATE_UNAVAILABLE});
     mb.addU8(ANDROID_LENS_STATE, {ANDROID_LENS_STATE_STATIONARY});
-    mb.addF32(ANDROID_LENS_FOCAL_LENGTH, {1.66f});
-    mb.addF32(ANDROID_LENS_APERTURE, {2.3f});
-    mb.addI32(ANDROID_SCALER_CROP_REGION, {0, 0, 1632, 1224});
+    mb.addF32(ANDROID_LENS_FOCAL_LENGTH, {is_front ? 3.41f : 1.66f});
+    mb.addF32(ANDROID_LENS_APERTURE, {is_front ? 2.0f : 2.3f});
+    mb.addI32(ANDROID_SCALER_CROP_REGION, {0, 0, is_front ? 2320 : 1632, is_front ? 1744 : 1224});
     mb.addU8(ANDROID_STATISTICS_FACE_DETECT_MODE, {ANDROID_STATISTICS_FACE_DETECT_MODE_OFF});
     mb.addU8(ANDROID_JPEG_QUALITY, {90});
     mb.addI32(ANDROID_JPEG_ORIENTATION, {0});
@@ -384,28 +393,66 @@ static aidl_dev::CameraMetadata buildCaptureResultMeta(int64_t ts_ns) {
 }
 
 // ============================================================================
-// Live V4L2 + Media Controller + SoftISP Capture Engine (HI846 -> 816x612 RGB888)
+// Live V4L2 + Media Controller + SoftISP Capture Engine (Rear HI846 + Front S5K3P9SP)
 // ============================================================================
 class V4L2CamEngine {
 public:
-    static constexpr uint32_t kRawW = 1632;
-    static constexpr uint32_t kRawH = 1224;
-    static constexpr uint32_t kRgbW = kRawW / 2; // 816
-    static constexpr uint32_t kRgbH = kRawH / 2; // 612
+    struct SensorSpec {
+        bool is_front;
+        const char* entity_prefix;
+        uint32_t raw_w;
+        uint32_t raw_h;
+        uint32_t rgb_w;
+        uint32_t rgb_h;
+        uint32_t mbus_code;
+        uint32_t v4l2_pixfmt;
+        bool is_rggb;
+        bool rot180;
+        int exp_min;
+        int exp_max;
+        int exp_init;
+        int exp_step;
+        int gain_min;
+        int gain_max;
+        int gain_step;
+        int gain_init;
+    };
+
+    static constexpr SensorSpec kRearSpec = {
+        false, "hi846", 1632, 1224, 816, 612,
+        MEDIA_BUS_FMT_SGBRG10_1X10, V4L2_PIX_FMT_SGBRG10P,
+        false, true,
+        40, 2500, 1800, 160,
+        0, 240, 16, 64
+    };
+    static constexpr SensorSpec kFrontSpec = {
+        true, "s5k3p9sp", 2320, 1744, 1160, 872,
+        MEDIA_BUS_FMT_SRGGB10_1X10, V4L2_PIX_FMT_SRGGB10P,
+        true, false,
+        16, 1840, 900, 120,
+        32, 512, 24, 64
+    };
 
     V4L2CamEngine() {
         for (int i = 0; i < 1024; ++i) {
             float v = std::max(0.0f, float(i - 64) / 959.0f);
             gamma_lut_[i] = uint8_t(std::min(255.0f, std::round(std::pow(v, 1.0f / 2.2f) * 255.0f)));
         }
-        latest_rgb_.resize(kRgbW * kRgbH * 3, 64);
+        latest_w_ = kRearSpec.rgb_w;
+        latest_h_ = kRearSpec.rgb_h;
+        latest_rgb_.resize(latest_w_ * latest_h_ * 3, 64);
     }
 
     ~V4L2CamEngine() { stop(); }
 
-    bool start() {
+    bool start(bool want_front) {
         std::lock_guard<std::mutex> lk(ctrl_mu_);
-        if (running_.load()) return true;
+        if (running_.load()) {
+            if (want_front_ == want_front) return true;
+            running_.store(false);
+            if (worker_.joinable()) worker_.join();
+        }
+        want_front_ = want_front;
         running_.store(true);
         worker_ = std::thread(&V4L2CamEngine::runLoop, this);
         return true;
@@ -418,14 +465,16 @@ public:
         if (worker_.joinable()) worker_.join();
     }
 
-    // Waits briefly for next fresh frame (or returns latest)
-    int64_t getLatestRgb(std::vector<uint8_t>& dst, uint64_t& last_seq) {
+    // Waits briefly for next fresh frame (or returns latest) with matching dimensions
+    int64_t getLatestRgb(std::vector<uint8_t>& dst, uint32_t& out_w, uint32_t& out_h, uint64_t& last_seq) {
         std::unique_lock<std::mutex> lk(frame_mu_);
-        frame_cv_.wait_for(lk, std::chrono::milliseconds(45), [&]() {
+        frame_cv_.wait_for(lk, std::chrono::milliseconds(60), [&]() {
             return frame_seq_ != last_seq || !running_.load();
         });
         last_seq = frame_seq_;
         dst = latest_rgb_;
+        out_w = latest_w_;
+        out_h = latest_h_;
         return frame_ts_ns_ ? frame_ts_ns_ : monotonic_ns();
     }
 
@@ -448,12 +497,12 @@ private:
         return "";
     }
 
-    static void setupLink(int mfd, const Entity& s, uint16_t sp, const Entity& d, uint16_t dp) {
+    static int setupLink(int mfd, const Entity& s, uint16_t sp, const Entity& d, uint16_t dp, bool enable) {
         struct media_link_desc l{};
         l.source.entity = s.id; l.source.index = sp; l.source.flags = MEDIA_PAD_FL_SOURCE;
         l.sink.entity = d.id;   l.sink.index = dp;   l.sink.flags = MEDIA_PAD_FL_SINK;
-        l.flags = MEDIA_LNK_FL_ENABLED;
-        xioctl(mfd, MEDIA_IOC_SETUP_LINK, &l);
+        l.flags = enable ? MEDIA_LNK_FL_ENABLED : 0;
+        return xioctl(mfd, MEDIA_IOC_SETUP_LINK, &l);
     }
 
     static void setSubdevFmt(const Entity& e, uint32_t pad, uint32_t w, uint32_t h, uint32_t code) {
@@ -471,41 +520,48 @@ private:
         close(fd);
     }
 
-    // Fast MIPI RAW10 SGBRG10P -> 816x612 RGB888 with smooth Gray-World AWB + AE luma stats
-    float debayerAndStats(const uint8_t* raw, uint32_t stride, std::vector<uint8_t>& rgb) {
-        rgb.resize(kRgbW * kRgbH * 3);
+    // Fast MIPI RAW10 (SGBRG10P or SRGGB10P) -> half-res RGB888 with smooth Gray-World AWB + AE luma stats
+    float debayerAndStats(const uint8_t* raw, uint32_t stride, const SensorSpec& sp, std::vector<uint8_t>& rgb) {
+        const uint32_t rgbW = sp.rgb_w;
+        const uint32_t rgbH = sp.rgb_h;
+        rgb.resize(rgbW * rgbH * 3);
         uint64_t sumR = 1, sumG = 1, sumB = 1;
         uint64_t lumaSum = 0;
 
-        // Smooth AWB gains stored in member floats
         float gR = awb_r_;
         float gG = awb_g_;
         float gB = awb_b_;
 
-        for (uint32_t by = 0; by < kRgbH; ++by) {
-            const uint8_t* r0 = raw + (by * 2) * stride;     // G B G B ...
-            const uint8_t* r1 = raw + (by * 2 + 1) * stride; // R G R G ...
-            // Rotate 180 deg to match OPPO A11x physical mount (stock libmmcamera_hi846 uses 0x000e=0x0200 vs mainline 0x0100)
-            uint8_t* out = rgb.data() + (kRgbH - 1 - by) * kRgbW * 3;
-            for (uint32_t bx = 0; bx < kRgbW; bx += 2) {
-                // 4 raw pixels = 5 bytes -> 2 output RGB pixels
+        for (uint32_t by = 0; by < rgbH; ++by) {
+            const uint8_t* r0 = raw + (by * 2) * stride;
+            const uint8_t* r1 = raw + (by * 2 + 1) * stride;
+            uint32_t dstY = sp.rot180 ? (rgbH - 1 - by) : by;
+            uint8_t* out = rgb.data() + dstY * rgbW * 3;
+            for (uint32_t bx = 0; bx < rgbW; bx += 2) {
                 const uint8_t* p0 = r0 + (bx / 2) * 5;
                 const uint8_t* p1 = r1 + (bx / 2) * 5;
                 uint8_t l0 = p0[4], l1 = p1[4];
 
-                // Pair 0 (bx)
-                int g1_0 = ((int(p0[0]) << 2) | ((l0 >> 0) & 3));
-                int b_0  = ((int(p0[1]) << 2) | ((l0 >> 2) & 3));
-                int r_0  = ((int(p1[0]) << 2) | ((l1 >> 0) & 3));
-                int g2_0 = ((int(p1[1]) << 2) | ((l1 >> 2) & 3));
-                int g_0  = (g1_0 + g2_0) >> 1;
+                int c00_0 = ((int(p0[0]) << 2) | ((l0 >> 0) & 3));
+                int c01_0 = ((int(p0[1]) << 2) | ((l0 >> 2) & 3));
+                int c10_0 = ((int(p1[0]) << 2) | ((l1 >> 0) & 3));
+                int c11_0 = ((int(p1[1]) << 2) | ((l1 >> 2) & 3));
 
-                // Pair 1 (bx + 1)
-                int g1_1 = ((int(p0[2]) << 2) | ((l0 >> 4) & 3));
-                int b_1  = ((int(p0[3]) << 2) | ((l0 >> 6) & 3));
-                int r_1  = ((int(p1[2]) << 2) | ((l1 >> 4) & 3));
-                int g2_1 = ((int(p1[3]) << 2) | ((l1 >> 6) & 3));
-                int g_1  = (g1_1 + g2_1) >> 1;
+                int c00_1 = ((int(p0[2]) << 2) | ((l0 >> 4) & 3));
+                int c01_1 = ((int(p0[3]) << 2) | ((l0 >> 6) & 3));
+                int c10_1 = ((int(p1[2]) << 2) | ((l1 >> 4) & 3));
+                int c11_1 = ((int(p1[3]) << 2) | ((l1 >> 6) & 3));
+
+                int r_0, g_0, b_0, r_1, g_1, b_1;
+                if (sp.is_rggb) {
+                    // RGGB: row0 = R G, row1 = G B
+                    r_0 = c00_0; g_0 = (c01_0 + c10_0) >> 1; b_0 = c11_0;
+                    r_1 = c00_1; g_1 = (c01_1 + c10_1) >> 1; b_1 = c11_1;
+                } else {
+                    // GBRG: row0 = G B, row1 = R G
+                    g_0 = (c00_0 + c11_0) >> 1; b_0 = c01_0; r_0 = c10_0;
+                    g_1 = (c00_1 + c11_1) >> 1; b_1 = c01_1; r_1 = c10_1;
+                }
 
                 int r0c = std::max(0, r_0 - 64), g0c = std::max(0, g_0 - 64), b0c = std::max(0, b_0 - 64);
                 int r1c = std::max(0, r_1 - 64), g1c = std::max(0, g_1 - 64), b1c = std::max(0, b_1 - 64);
@@ -516,8 +572,8 @@ private:
                     sumB += b0c + b1c;
                 }
 
-                uint32_t dx0 = (kRgbW - 1) - bx;
-                uint32_t dx1 = dx0 - 1;
+                uint32_t dx0 = sp.rot180 ? ((rgbW - 1) - bx) : bx;
+                uint32_t dx1 = sp.rot180 ? (dx0 - 1) : (bx + 1);
 
                 int ir0 = std::min(1023, int(r0c * gR) + 64);
                 int ig0 = std::min(1023, int(g0c * gG) + 64);
@@ -539,7 +595,6 @@ private:
             }
         }
 
-        // Update smoothed Gray-World AWB gains
         double avg = (double(sumR) + double(sumG) + double(sumB)) / 3.0;
         if (avg > 5000.0) {
             float tR = std::clamp(float(avg / sumR), 0.7f, 2.2f);
@@ -550,15 +605,27 @@ private:
             awb_b_ = awb_b_ * 0.85f + tB * 0.15f;
         }
 
-        double samples = double((kRgbH / 8) * kRgbW);
+        double samples = double((rgbH / 8) * rgbW);
         return float(lumaSum / std::max(1.0, samples));
     }
 
     void runLoop() {
-        if (!initPipelineOnce()) {
-            ALOGE("V4L2CamEngine initPipelineOnce failed");
-            return;
+        SensorSpec sp = want_front_ ? kFrontSpec : kRearSpec;
+        if (!openPipeline(sp)) {
+            if (sp.is_front) {
+                ALOGW("Front S5K3P9SP unavailable; falling back to Rear HI846");
+                sp = kRearSpec;
+                if (!openPipeline(sp)) {
+                    ALOGE("V4L2CamEngine fallback Rear HI846 openPipeline failed");
+                    return;
+                }
+            } else {
+                ALOGE("V4L2CamEngine openPipeline failed");
+                return;
+            }
         }
+
+        awb_r_ = 1.2f; awb_g_ = 1.0f; awb_b_ = 1.3f;
 
         for (uint32_t i = 0; i < bufs_.size(); ++i) {
             struct v4l2_buffer b{};
@@ -573,10 +640,12 @@ private:
 
         int type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
         if (xioctl(vfd_, VIDIOC_STREAMON, &type) < 0) {
-            ALOGE("STREAMON failed: %s", strerror(errno));
+            ALOGE("STREAMON failed (%s): %s", sp.entity_prefix, strerror(errno));
+            closePipeline();
             return;
         }
-        ALOGI("V4L2CamEngine streaming HI846 %ux%u -> %ux%u RGB SoftISP", kRawW, kRawH, kRgbW, kRgbH);
+        ALOGI("V4L2CamEngine streaming %s (%s) %ux%u -> %ux%u RGB SoftISP",
+              sp.entity_prefix, sp.is_front ? "FRONT" : "REAR", sp.raw_w, sp.raw_h, sp.rgb_w, sp.rgb_h);
 
         std::vector<uint8_t> tmp_rgb;
         int ae_tick = 0;
@@ -594,43 +663,56 @@ private:
             if (xioctl(vfd_, VIDIOC_DQBUF, &b) < 0) continue;
 
             const uint8_t* raw = static_cast<const uint8_t*>(bufs_[b.index].ptr);
-            float mean_luma = debayerAndStats(raw, stride_, tmp_rgb);
+            float mean_luma = debayerAndStats(raw, stride_, sp, tmp_rgb);
             xioctl(vfd_, VIDIOC_QBUF, &b);
 
             int64_t ts = monotonic_ns();
             {
                 std::lock_guard<std::mutex> lk(frame_mu_);
                 latest_rgb_.swap(tmp_rgb);
+                latest_w_ = sp.rgb_w;
+                latest_h_ = sp.rgb_h;
                 frame_ts_ns_ = ts;
                 frame_seq_++;
             }
             frame_cv_.notify_all();
 
-            // Simple smooth Auto-Exposure every 3 frames (target luma ~105/255)
+            // Smooth Auto-Exposure every 3 frames (target luma ~105/255)
             if (sfd_ >= 0 && (++ae_tick % 3) == 0) {
                 if (mean_luma < 85.0f) {
-                    if (cur_exp_ < 2450) cur_exp_ = std::min(2500, cur_exp_ + 180);
-                    else cur_gain_ = std::min(240, cur_gain_ + 16);
+                    if (cur_exp_ < sp.exp_max - 40) cur_exp_ = std::min(sp.exp_max, cur_exp_ + sp.exp_step);
+                    else cur_gain_ = std::min(sp.gain_max, cur_gain_ + sp.gain_step);
                 } else if (mean_luma > 135.0f) {
-                    if (cur_gain_ > 0) cur_gain_ = std::max(0, cur_gain_ - 16);
-                    else cur_exp_ = std::max(40, cur_exp_ - 150);
+                    if (cur_gain_ > sp.gain_min) cur_gain_ = std::max(sp.gain_min, cur_gain_ - sp.gain_step);
+                    else cur_exp_ = std::max(sp.exp_min, cur_exp_ - sp.exp_step);
                 }
                 struct v4l2_control c1{V4L2_CID_EXPOSURE, cur_exp_};
                 xioctl(sfd_, VIDIOC_S_CTRL, &c1);
-                struct v4l2_control c2{V4L2_CID_ANALOGUE_GAIN, cur_gain_ & ~7};
+                int gval = sp.is_front ? cur_gain_ : (cur_gain_ & ~7);
+                struct v4l2_control c2{V4L2_CID_ANALOGUE_GAIN, gval};
                 xioctl(sfd_, VIDIOC_S_CTRL, &c2);
             }
         }
 
-        // Clean pause via VIDIOC_STREAMOFF while keeping vfd_ & mmap buffers persistent for instant reopen
         xioctl(vfd_, VIDIOC_STREAMOFF, &type);
-        ALOGI("V4L2CamEngine stream paused cleanly (vfd kept warm)");
+        closePipeline();
+        ALOGI("V4L2CamEngine stopped & closed %s cleanly", sp.entity_prefix);
     }
 
     struct Buf { void* ptr = nullptr; size_t len = 0; };
 
-    bool initPipelineOnce() {
-        if (vfd_ >= 0) return true;
+    void closePipeline() {
+        for (auto& b : bufs_) {
+            if (b.ptr && b.ptr != MAP_FAILED) munmap(b.ptr, b.len);
+        }
+        bufs_.clear();
+        if (vfd_ >= 0) { close(vfd_); vfd_ = -1; }
+        if (sfd_ >= 0) { close(sfd_); sfd_ = -1; }
+        if (mfd_ >= 0) { close(mfd_); mfd_ = -1; }
+    }
+
+    bool openPipeline(const SensorSpec& sp) {
+        closePipeline();
         mfd_ = open("/dev/media0", O_RDWR);
         if (mfd_ < 0) {
             ALOGE("open /dev/media0 failed: %s", strerror(errno));
@@ -648,33 +730,40 @@ private:
             for (const auto& e : ents) if (e.name.rfind(pfx, 0) == 0) return &e;
             return nullptr;
         };
-        const Entity* sensor = findEnt("hi846");
+        const Entity* hi846  = findEnt("hi846");
+        const Entity* s5k    = findEnt("s5k3p9sp");
+        const Entity* sensor = sp.is_front ? s5k : hi846;
+        const Entity* other  = sp.is_front ? hi846 : s5k;
         const Entity* csiphy = findEnt("msm_csiphy0");
         const Entity* csid   = findEnt("msm_csid0");
         const Entity* ispif  = findEnt("msm_ispif0");
         const Entity* rdi    = findEnt("msm_vfe0_rdi0");
         const Entity* video  = findEnt("msm_vfe0_video0");
         if (!sensor || !csiphy || !csid || !ispif || !rdi || !video) {
-            ALOGE("Missing CAMSS media entity");
-            close(mfd_); mfd_ = -1;
+            ALOGE("Missing CAMSS entity for %s (sensor=%p)", sp.entity_prefix, (void*)sensor);
+            closePipeline();
             return false;
         }
 
-        setupLink(mfd_, *csiphy, 1, *csid,  0);
-        setupLink(mfd_, *csid,   1, *ispif, 0);
-        setupLink(mfd_, *ispif,  1, *rdi,   0);
+        // Switch shared CSIPHY0 sink link cleanly: disable inactive sensor first, then enable active sensor
+        if (other) setupLink(mfd_, *other, 0, *csiphy, 0, false);
+        setupLink(mfd_, *sensor, 0, *csiphy, 0, true);
+        setupLink(mfd_, *csiphy, 1, *csid,   0, true);
+        setupLink(mfd_, *csid,   1, *ispif,  0, true);
+        setupLink(mfd_, *ispif,  1, *rdi,    0, true);
 
-        constexpr uint32_t CODE = MEDIA_BUS_FMT_SGBRG10_1X10;
-        setSubdevFmt(*sensor, 0, kRawW, kRawH, CODE);
-        setSubdevFmt(*csiphy, 0, kRawW, kRawH, CODE);
-        setSubdevFmt(*csiphy, 1, kRawW, kRawH, CODE);
-        setSubdevFmt(*csid,   0, kRawW, kRawH, CODE);
-        setSubdevFmt(*csid,   1, kRawW, kRawH, CODE);
-        setSubdevFmt(*ispif,  0, kRawW, kRawH, CODE);
-        setSubdevFmt(*ispif,  1, kRawW, kRawH, CODE);
-        setSubdevFmt(*rdi,    0, kRawW, kRawH, CODE);
-        setSubdevFmt(*rdi,    1, kRawW, kRawH, CODE);
+        setSubdevFmt(*sensor, 0, sp.raw_w, sp.raw_h, sp.mbus_code);
+        setSubdevFmt(*csiphy, 0, sp.raw_w, sp.raw_h, sp.mbus_code);
+        setSubdevFmt(*csiphy, 1, sp.raw_w, sp.raw_h, sp.mbus_code);
+        setSubdevFmt(*csid,   0, sp.raw_w, sp.raw_h, sp.mbus_code);
+        setSubdevFmt(*csid,   1, sp.raw_w, sp.raw_h, sp.mbus_code);
+        setSubdevFmt(*ispif,  0, sp.raw_w, sp.raw_h, sp.mbus_code);
+        setSubdevFmt(*ispif,  1, sp.raw_w, sp.raw_h, sp.mbus_code);
+        setSubdevFmt(*rdi,    0, sp.raw_w, sp.raw_h, sp.mbus_code);
+        setSubdevFmt(*rdi,    1, sp.raw_w, sp.raw_h, sp.mbus_code);
 
+        cur_exp_ = sp.exp_init;
+        cur_gain_ = sp.gain_init;
         sfd_ = open(sensor->devpath.c_str(), O_RDWR);
         if (sfd_ >= 0) {
             struct v4l2_control c1{V4L2_CID_EXPOSURE, cur_exp_};
@@ -686,23 +775,20 @@ private:
         vfd_ = open(video->devpath.c_str(), O_RDWR);
         if (vfd_ < 0) {
             ALOGE("open %s failed: %s", video->devpath.c_str(), strerror(errno));
-            if (sfd_ >= 0) { close(sfd_); sfd_ = -1; }
-            close(mfd_); mfd_ = -1;
+            closePipeline();
             return false;
         }
 
         struct v4l2_format vf{};
         vf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-        vf.fmt.pix_mp.width = kRawW;
-        vf.fmt.pix_mp.height = kRawH;
-        vf.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_SGBRG10P;
+        vf.fmt.pix_mp.width = sp.raw_w;
+        vf.fmt.pix_mp.height = sp.raw_h;
+        vf.fmt.pix_mp.pixelformat = sp.v4l2_pixfmt;
         vf.fmt.pix_mp.field = V4L2_FIELD_NONE;
         vf.fmt.pix_mp.num_planes = 1;
         if (xioctl(vfd_, VIDIOC_S_FMT, &vf) < 0) {
-            ALOGE("VIDIOC_S_FMT failed: %s", strerror(errno));
-            close(vfd_); vfd_ = -1;
-            if (sfd_ >= 0) { close(sfd_); sfd_ = -1; }
-            close(mfd_); mfd_ = -1;
+            ALOGE("VIDIOC_S_FMT (%s %ux%u) failed: %s", sp.entity_prefix, sp.raw_w, sp.raw_h, strerror(errno));
+            closePipeline();
             return false;
         }
         stride_ = vf.fmt.pix_mp.plane_fmt[0].bytesperline;
@@ -713,9 +799,7 @@ private:
         req.memory = V4L2_MEMORY_MMAP;
         if (xioctl(vfd_, VIDIOC_REQBUFS, &req) < 0) {
             ALOGE("REQBUFS failed: %s", strerror(errno));
-            close(vfd_); vfd_ = -1;
-            if (sfd_ >= 0) { close(sfd_); sfd_ = -1; }
-            close(mfd_); mfd_ = -1;
+            closePipeline();
             return false;
         }
 
@@ -741,6 +825,7 @@ private:
     uint32_t stride_ = 0;
     int cur_exp_ = 1800;
     int cur_gain_ = 64;
+    bool want_front_ = false;
     std::vector<Buf> bufs_;
 
     uint8_t gamma_lut_[1024]{};
@@ -752,6 +837,8 @@ private:
     std::mutex frame_mu_;
     std::condition_variable frame_cv_;
     std::vector<uint8_t> latest_rgb_;
+    uint32_t latest_w_ = kRearSpec.rgb_w;
+    uint32_t latest_h_ = kRearSpec.rgb_h;
     int64_t frame_ts_ns_ = 0;
     uint64_t frame_seq_ = 0;
 };
@@ -915,8 +1002,10 @@ static bool writeRgbToGrallocBuffer(const std::vector<uint8_t>& src_rgb, uint32_
 class Pchm30CameraSession : public aidl_dev::BnCameraDeviceSession {
 public:
     Pchm30CameraSession(std::shared_ptr<aidl_dev::ICameraDeviceCallback> cb,
-                        std::shared_ptr<V4L2CamEngine> cam)
-        : cb_(std::move(cb)), cam_(std::move(cam)) {
+                        std::shared_ptr<V4L2CamEngine> cam,
+                        bool is_front)
+        : cb_(std::move(cb)), cam_(std::move(cam)), is_front_(is_front),
+          last_jpeg_orient_(is_front ? 270 : 90) {
         req_running_.store(true);
         req_thread_ = std::thread(&Pchm30CameraSession::requestLoop, this);
     }
@@ -969,7 +1058,7 @@ public:
                       s.id, s.width, s.height, int(s.format), int(hs.overrideFormat));
             }
         }
-        cam_->start();
+        cam_->start(is_front_);
         return ScopedAStatus::ok();
     }
 
@@ -980,7 +1069,7 @@ public:
 
     ScopedAStatus constructDefaultRequestSettings(aidl_dev::RequestTemplate type,
                                                   aidl_dev::CameraMetadata* out) override {
-        *out = buildDefaultRequest(type);
+        *out = buildDefaultRequest(type, is_front_);
         return ScopedAStatus::ok();
     }
 
@@ -1137,7 +1226,8 @@ private:
             }
 
             bool is_flush = flushing_.load();
-            int64_t ts = is_flush ? monotonic_ns() : cam_->getLatestRgb(rgb, last_seq);
+            uint32_t rgb_w = 0, rgb_h = 0;
+            int64_t ts = is_flush ? monotonic_ns() : cam_->getLatestRgb(rgb, rgb_w, rgb_h, last_seq);
 
             // 1. Send SHUTTER notification
             if (!is_flush && cb_) {
@@ -1160,7 +1250,7 @@ private:
             res.inputBuffer.streamId = -1; // NO_STREAM (0 would dereference null inputStream in cameraserver!)
             res.inputBuffer.bufferId = 0;
             res.inputBuffer.status = aidl_dev::BufferStatus::OK;
-            res.result = buildCaptureResultMeta(ts);
+            res.result = buildCaptureResultMeta(ts, is_front_);
 
             for (auto& pb : pr.outputs) {
                 if (pb.acquireFenceFd >= 0) {
@@ -1171,7 +1261,7 @@ private:
                 }
 
                 bool ok = false;
-                if (!is_flush && !rgb.empty()) {
+                if (!is_flush && !rgb.empty() && rgb_w > 0 && rgb_h > 0) {
                     CachedBuf cb{};
                     StreamInfo si{};
                     {
@@ -1184,7 +1274,7 @@ private:
                         }
                     }
                     if (cb.fd >= 0) {
-                        ok = writeRgbToGrallocBuffer(rgb, V4L2CamEngine::kRgbW, V4L2CamEngine::kRgbH,
+                        ok = writeRgbToGrallocBuffer(rgb, rgb_w, rgb_h,
                                                      cb.fd, cb.handle, uint32_t(si.width), uint32_t(si.height), si.format,
                                                      pr.jpegOrient);
                     }
@@ -1215,6 +1305,7 @@ private:
 
     std::shared_ptr<aidl_dev::ICameraDeviceCallback> cb_;
     std::shared_ptr<V4L2CamEngine> cam_;
+    bool is_front_ = false;
     std::atomic<bool> closed_{false};
 
     std::mutex mu_;
@@ -1250,7 +1341,7 @@ public:
 
     ScopedAStatus getResourceCost(aidl_cam::CameraResourceCost* out) override {
         out->resourceCost = 100;
-        out->conflictingDevices.clear();
+        out->conflictingDevices = {is_front_ ? kCam0Id : kCam1Id};
         return ScopedAStatus::ok();
     }
 
@@ -1272,9 +1363,9 @@ public:
 
     ScopedAStatus open(const std::shared_ptr<aidl_dev::ICameraDeviceCallback>& cb,
                        std::shared_ptr<aidl_dev::ICameraDeviceSession>* out) override {
-        ALOGI("CameraDevice::open()");
+        ALOGI("CameraDevice::open(%s)", is_front_ ? "FRONT" : "REAR");
         if (!cb) return camStatus(aidl_cam::Status::ILLEGAL_ARGUMENT);
-        *out = ndk::SharedRefBase::make<Pchm30CameraSession>(cb, cam_);
+        *out = ndk::SharedRefBase::make<Pchm30CameraSession>(cb, cam_, is_front_);
         return ScopedAStatus::ok();
     }
 
@@ -1297,7 +1388,7 @@ public:
 
     ScopedAStatus constructDefaultRequestSettings(aidl_dev::RequestTemplate type,
                                                   aidl_dev::CameraMetadata* out) override {
-        *out = buildDefaultRequest(type);
+        *out = buildDefaultRequest(type, is_front_);
         return ScopedAStatus::ok();
     }
 

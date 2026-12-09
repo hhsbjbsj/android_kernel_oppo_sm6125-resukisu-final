@@ -208,9 +208,9 @@ on early-init
     setprop pm.dexopt.boot-after-mainline-update assume-verified
     # Route SurfaceFlinger RenderEngine to Mesa Turnip Vulkan 1.3 (Adreno 610),
     # and app HWUI / OpenGL ES to built-in Android 17 ANGLE (single-queue over Turnip Vulkan 1.3)
-    # Anti-flicker / anti-black-block fix for Adreno 610 (128KB GMEM) on Mesa 25.0.7 Turnip:
-    # disable GMEM tile binning, UBWC, and LRZ; force clean flush and disable unsignaled auto-latch & partial client cache.
-    export TU_DEBUG nobin,noubwc,flushall,nolrz
+    # Fix ColorOS 17 OplusBlur / VFXFilter (VRI-FlexibleTaskMenu 3-dots, wake/sleep curtain, charging animation)
+    # diagonal-triangle corruption on Adreno 610 Turnip: disable proprietary Oplus blur/VFX passes cleanly.
+    export TU_DEBUG noubwc,nolrz
     setprop debug.renderengine.backend skiavkthreaded
     setprop persist.graphics.egl angle
     setprop debug.hwui.renderer skiagl
@@ -220,6 +220,15 @@ on early-init
     setprop debug.sf.auto_latch_unsignaled 0
     setprop debug.sf.disable_client_composition_cache 1
     setprop ro.surface_flinger.use_color_management false
+    setprop ro.surface_flinger.supports_background_blur 0
+    setprop ro.oplus.vfx.instance.enable 0
+    setprop persist.vendor.vfx.screeneffect 0
+    setprop debug.vendor.vfx.curtaineffect.enable 0
+    setprop debug.vendor.vfx.dppeffect.enable 0
+    setprop debug.vfx.screeneffect 0
+    setprop debug.sf.unirender.ext.enable 0
+    setprop debug.renderengine.blur_algorithm none
+    setprop debug.renderengine.blur_cache 0
     # Unblock ColorOS 17 com.android.bluetooth on mainline hci0 (skip missing QTI HIDL btconfigstore / a2dp offload)
     setprop ro.vendor.bluetooth.btconfigstore false
     setprop persist.bluetooth.a2dp_offload.disabled true
@@ -252,6 +261,12 @@ on post-fs-data
     exec - root root -- /system/bin/sh /dev/hal612/fix_ram_data.sh
 
 on boot
+    setprop debug.sf.auto_latch_unsignaled 0
+    setprop debug.sf.unirender.ext.enable 0
+    setprop debug.vfx.screeneffect 0
+    setprop debug.vendor.vfx.curtaineffect.enable 0
+    setprop debug.vendor.vfx.dppeffect.enable 0
+    setprop persist.vendor.vfx.screeneffect 0
     stop vendor.qrtr-ns
     stop vendor.per_mgr
     stop vendor.per_proxy
@@ -309,6 +324,9 @@ on property:sys.usb.config=mtp
 on property:sys.boot_completed=1
     setprop persist.sys.usb.config adb
     setprop sys.usb.config adb
+    setprop debug.sf.auto_latch_unsignaled 0
+    exec - root root -- /system/bin/cmd window disable-blur 1
+    exec - root root -- /system/bin/settings put global disable_window_blurs 1
 
 service keymaster-4-0 /system/bin/drmserver
     class early_hal

@@ -200,7 +200,7 @@ DAILY_REAL_FSTAB = """\
 #<src>                                                  <mnt_point>             <type>  <mnt_flags and options>                                            <fs_mgr_flags>
 /dev/block/platform/soc/4804000.ufshc/by-name/cache     /cache                  ext4    nosuid,noatime,nodev,barrier=1                                     wait,check
 /dev/block/platform/soc/4804000.ufshc/by-name/metadata  /metadata               ext4    noatime,nosuid,nodev,barrier=1                                     wait,check,first_stage_mount
-/dev/block/platform/soc/4804000.ufshc/by-name/userdata  /data                   ext4    noatime,nosuid,nodev,barrier=1,noauto_da_alloc,discard,lazytime    latemount,wait,check,resize,reservedsize=128M,quota
+/dev/block/platform/soc/4804000.ufshc/by-name/userdata  /data                   ext4    noatime,nosuid,nodev,barrier=1,noauto_da_alloc,discard,lazytime    wait,first_stage_mount,reservedsize=128M,quota
 /devices/platform/soc/4784000.sdhci/mmc_host*           /storage/sdcard1        vfat    nosuid,nodev                                                       wait,voldmanaged=sdcard1:auto
 /dev/block/platform/soc/4804000.ufshc/by-name/modem     /vendor/firmware_mnt    vfat    ro,shortname=lower,uid=0,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0 wait
 /dev/block/platform/soc/4804000.ufshc/by-name/dsp       /vendor/dsp             ext4    ro,nosuid,nodev,barrier=1                                          wait
@@ -445,7 +445,58 @@ if [ ! -f /dev/hal612/daily_real_data ]; then
         echo "[pchm30_setup_fw_early] Staged /data/adb/ksud ($(ls -l /data/adb/ksud 2>&1))" > /dev/kmsg
     fi
 else
-    echo "[pchm30_setup_fw_early] Daily-driver real /data mode: skipping RAM ext4 overlay" > /dev/kmsg
+    # Daily-driver REAL persistent /data mode: mount real /data AND isolate 6.12 KeyMint V5
+    # keystore/spblob RIGHT HERE in `on init` — LONG BEFORE keystore2 starts and BEFORE
+    # `vdc keymaster earlyBootEnded` runs! Stock 4.14 keystore & spblob stay 100% untouched.
+    UDATA=/dev/block/platform/soc/4804000.ufshc/by-name/userdata
+    t=0
+    while [ ! -b "$UDATA" ] && [ "$t" -lt 50 ]; do
+        sleep 0.1
+        t=$((t + 1))
+    done
+    if ! grep -q ' /data ' /proc/mounts 2>/dev/null; then
+        mount -t ext4 -o rw,lazytime,nosuid,nodev,noatime,discard,noauto_da_alloc,resgid=1065 "$UDATA" /data 2>/dev/kmsg
+    fi
+    if grep -q ' /data ' /proc/mounts 2>/dev/null; then
+        mkdir -p /data/misc/keystore /data/misc/keystore_612 /data/system_de/0/spblob 2>/dev/null
+        chown 1017:1017 /data/misc/keystore_612 2>/dev/null
+        chmod 0700 /data/misc/keystore_612 2>/dev/null
+        if [ -f /data/system/locksettings.db ] && [ ! -f /data/system/locksettings.db.stock414 ]; then
+            cp -p /data/system/locksettings.db /data/system/locksettings.db.stock414 2>/dev/null
+        fi
+        # Persistent 6.12 KeyMint V5 keystore (keeps stock 4.14 /data/misc/keystore untouched)
+        if [ ! -f /data/misc/keystore_612/.v38c_ready ]; then
+            rm -rf /data/misc/keystore_612/* 2>/dev/null
+            touch /data/misc/keystore_612/.v38c_ready 2>/dev/null
+        fi
+        grep -q ' /data/misc/keystore ' /proc/mounts 2>/dev/null || mount -o bind /data/misc/keystore_612 /data/misc/keystore 2>/dev/kmsg
+        # libkeymint_fake_latest.so stores SyntheticPassword SecureDeletion slots in RAM only:
+        # keep /data/system_de/0/spblob on per-boot tmpfs (stock 4.14 spblob untouched underneath!)
+        # and reset the unsecured locksettings.db pointer so User 0 unlocks cleanly on EVERY cold boot!
+        if ! grep -q ' /data/system_de/0/spblob ' /proc/mounts 2>/dev/null; then
+            mount -t tmpfs -o mode=0700,uid=1000,gid=1000,size=4M tmpfs /data/system_de/0/spblob 2>/dev/kmsg
+        fi
+        rm -f /data/system/locksettings.db /data/system/locksettings.db-journal /data/system/locksettings.db-wal /data/system/locksettings.db-shm 2>/dev/null
+        if [ -f /dev/hal612/ksud ] && [ ! -x /data/adb/ksud ]; then
+            mkdir -p /data/adb /data/adb/modules /data/adb/ksu/bin 2>/dev/null
+            chmod 0700 /data/adb 2>/dev/null
+            cp /dev/hal612/ksud /data/adb/ksud 2>/dev/null
+            chmod 0755 /data/adb/ksud 2>/dev/null
+        fi
+        if [ -f /dev/hal612/adb_keys ]; then
+            mkdir -p /data/misc/adb 2>/dev/null
+            chmod 0750 /data/misc/adb 2>/dev/null
+            KLINE=$(head -n 1 /dev/hal612/adb_keys 2>/dev/null)
+            if [ -n "$KLINE" ] && ! grep -qF "$KLINE" /data/misc/adb/adb_keys 2>/dev/null; then
+                echo "$KLINE" >> /data/misc/adb/adb_keys
+                chmod 0640 /data/misc/adb/adb_keys 2>/dev/null
+                chown 1000:2000 /data/misc/adb /data/misc/adb/adb_keys 2>/dev/null
+            fi
+        fi
+        echo "[pchm30_setup_fw_early] Daily real /data + persistent keystore_612 + tmpfs spblob ready!" > /dev/kmsg
+    else
+        echo "[pchm30_setup_fw_early] WARN: real /data mount failed in on init" > /dev/kmsg
+    fi
 fi
 
 # 1. Mount RAM-only OverlayFS over /vendor/lib64/hw & /vendor/lib/hw AFTER switch_root
@@ -533,10 +584,9 @@ if [ -f /dev/hal612/daily_real_data ]; then
     chmod 0700 /data/system_de/0/spblob_612 2>/dev/null
     if ! grep -q ' /data/misc/keystore ' /proc/mounts 2>/dev/null; then
         mount -o bind /data/misc/keystore_612 /data/misc/keystore 2>/dev/kmsg
-        setprop ctl.restart keystore2
     fi
     if ! grep -q ' /data/system_de/0/spblob ' /proc/mounts 2>/dev/null; then
-        mount -o bind /data/system_de/0/spblob_612 /data/system_de/0/spblob 2>/dev/kmsg
+        mount -t tmpfs -o mode=0700,uid=1000,gid=1000,size=4M tmpfs /data/system_de/0/spblob 2>/dev/kmsg
     fi
     if [ ! -f /data/misc/keystore_612/.initialized_612 ]; then
         if [ -f /data/system/locksettings.db ] && [ ! -f /data/system/locksettings.db.stock414 ]; then

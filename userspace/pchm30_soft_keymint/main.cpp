@@ -17,8 +17,16 @@
 #include <new>
 
 #define LOG_TAG "pchm30_soft_keymint"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGI(fmt, ...) do { \
+    __android_log_print(ANDROID_LOG_INFO, LOG_TAG, fmt, ##__VA_ARGS__); \
+    std::fprintf(stderr, "pchm30_soft_keymint: " fmt "\n", ##__VA_ARGS__); \
+    std::fflush(stderr); \
+} while (0)
+#define LOGE(fmt, ...) do { \
+    __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, fmt, ##__VA_ARGS__); \
+    std::fprintf(stderr, "pchm30_soft_keymint ERROR: " fmt "\n", ##__VA_ARGS__); \
+    std::fflush(stderr); \
+} while (0)
 
 struct AIBinder;
 

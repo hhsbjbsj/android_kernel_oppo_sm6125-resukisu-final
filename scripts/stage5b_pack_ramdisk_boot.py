@@ -124,23 +124,15 @@ SAFE_RAM_FSTAB = """\
 
 
 KEYMINT_RC = """\
-# PCHM30 Linux 6.12 Stage 5B RAM-only KeyMint V5 + safe tmpfs mounts + USB ADB
+# PCHM30 Linux 6.12 Stage 5B RAM-only KeyMint V5 + USB ADB + diagnostic logger
 on early-init
     setprop ro.adb.secure 0
     setprop ro.debuggable 1
     setprop sys.usb.controller 4e00000.dwc3
+    start pchm30_pmsg_logger
 
 on init
     start keymaster-4-0
-
-on early-fs
-    mount tmpfs tmpfs /metadata mode=0755,size=32M
-    mount tmpfs tmpfs /cache mode=0770,uid=1000,gid=2001,size=64M
-    mount tmpfs tmpfs /mnt/vendor/persist mode=0771,uid=1000,gid=1000,size=16M
-    mount tmpfs tmpfs /mnt/vendor/opporeserve mode=0771,uid=1000,gid=1000,size=16M
-
-on late-fs
-    mount tmpfs tmpfs /data mode=0771,uid=1000,gid=1000,size=1024M
 
 # Do NOT set sys.usb.configfs=1 early; wait for init.qcom.usb.rc to mount /dev/usb-ffs/adb first!
 on property:sys.usb.configfs=1
@@ -148,11 +140,49 @@ on property:sys.usb.configfs=1
     setprop persist.sys.usb.config adb
     setprop sys.usb.config adb
 
+service pchm30_pmsg_logger /system/bin/sh /debug_ramdisk/hal612/dump_to_pmsg.sh
+    user root
+    group root
+    seclabel u:r:init:s0
+    stdio_to_kmsg
+    oneshot
+
 service keymaster-4-0 /debug_ramdisk/hal612/pchm30_soft_keymint
     class early_hal
     user root
     group system drmrpc
-    seclabel u:r:su:s0
+    seclabel u:r:init:s0
+    stdio_to_kmsg
+""".encode("utf-8")
+
+
+DUMP_TO_PMSG_SH = """\
+#!/system/bin/sh
+# Captures live service failures and system state into kmsg + /dev/pmsg0
+sleep 8
+echo "=== PCHM30_DIAG_T8 ==="
+ls -la /dev/*binder* /dev/binderfs/ /debug_ramdisk/hal612/ 2>&1
+service list 2>&1 | grep -iE "keymint|secureclock|sharedsecret|keystore|vold" | head -n 20
+echo "=== PROBE LOGD / VOLD / VNDSERVICEMANAGER STDERR ==="
+if ! ps -A | grep -q " logd$"; then
+    echo "--- logd stderr ---"
+    /system/bin/logd 2>&1 | head -n 5 &
+    sleep 1
+fi
+if ! ps -A | grep -q " vold$"; then
+    echo "--- vold stderr ---"
+    /system/bin/vold --blkid_context=u:r:blkid:s0 --blkid_untrusted_context=u:r:blkid_untrusted:s0 --fsck_context=u:r:fsck:s0 --fsck_untrusted_context=u:r:fsck_untrusted:s0 2>&1 | head -n 8 &
+    sleep 1
+fi
+if ! ps -A | grep -q " vndservicemanager$"; then
+    echo "--- vndservicemanager stderr ---"
+    /vendor/bin/vndservicemanager /dev/vndbinder 2>&1 | head -n 5 &
+    sleep 1
+fi
+sleep 12
+echo "=== PCHM30_DIAG_T22 ==="
+getprop | grep -E "init\\.svc\\.(keymaster|keystore|vold|logd|adbd|zygote|surfaceflinger)|apexd\\.status|sys\\.usb" | head -n 30
+ps -A | grep -E "keymint|keystore|vold|logd|adbd|zygote|surfaceflinger|servicemanager" | head -n 25
 """.encode("utf-8")
 
 
@@ -281,6 +311,7 @@ def main() -> None:
     add_file("hal612/empty.rc", EMPTY_RC, 0o100644)
     add_file("hal612/rmtfs.rc", RMTFS_RC, 0o100644)
     add_file("hal612/start_qcom_daemons.sh", START_QCOM_DAEMONS_SH, 0o100755)
+    add_file("hal612/dump_to_pmsg.sh", DUMP_TO_PMSG_SH, 0o100755)
     add_file("hal612/adb_keys", args.adbkey_pub.read_bytes(), 0o100644)
     add_file("hal612/bind_mounts.txt", BIND_MOUNTS_TXT, 0o100644)
 

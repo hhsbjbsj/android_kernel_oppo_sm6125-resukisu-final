@@ -195,6 +195,30 @@ static void mount_odm_loop(void) {
     close(img_fd);
 }
 
+static void fix_odm_vintf_manifest(void) {
+    const char *src_dir = "/system/odm/etc/vintf/manifest";
+    const char *dsds_xml = "/system/odm/etc/vintf/telephony_manifest_dsds.xml";
+    const char *dst_dir = "/system/debug_ramdisk/odm_vintf_manifest";
+    struct stat st;
+    if (stat(src_dir, &st) != 0) {
+        klog("skip fix_odm_vintf_manifest (odm manifest missing)");
+        return;
+    }
+    copy_dir_recursive(src_dir, dst_dir);
+    if (stat(dsds_xml, &st) == 0) {
+        char dst_tel[512];
+        snprintf(dst_tel, sizeof(dst_tel), "%s/telephony_manifest.xml", dst_dir);
+        if (copy_file(dsds_xml, dst_tel, 0644) == 0) {
+            klog("replaced broken telephony_manifest.xml symlink with telephony_manifest_dsds.xml");
+        }
+    }
+    if (mount(dst_dir, src_dir, NULL, MS_BIND, NULL) != 0) {
+        klog("BIND FAILED %s -> %s: errno=%d", dst_dir, src_dir, errno);
+    } else {
+        klog("BIND OK %s -> %s (fixed VINTF)", dst_dir, src_dir);
+    }
+}
+
 static void apply_bind_manifest(const char *manifest_path) {
     FILE *f = fopen(manifest_path, "r");
     if (!f) {
@@ -272,6 +296,17 @@ int main(void) {
         klog("WARN: mount /system/bootstrap-apex tmpfs failed: %d", errno);
     if (mount("tmpfs", "/system/metadata", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=32M") != 0)
         klog("WARN: mount /system/metadata tmpfs failed: %d", errno);
+    if (mount("tmpfs", "/system/cache", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0770,uid=1000,gid=2001,size=64M") != 0)
+        klog("WARN: mount /system/cache tmpfs failed: %d", errno);
+    if (mount("tmpfs", "/system/data", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0771,uid=1000,gid=1000,size=1024M") != 0)
+        klog("WARN: mount /system/data tmpfs failed: %d", errno);
+    mkdir("/system/mnt/vendor", 0755);
+    mkdir("/system/mnt/vendor/persist", 0771);
+    mkdir("/system/mnt/vendor/opporeserve", 0771);
+    if (mount("tmpfs", "/system/mnt/vendor/persist", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0771,uid=1000,gid=1000,size=16M") != 0)
+        klog("WARN: mount /system/mnt/vendor/persist tmpfs failed: %d", errno);
+    if (mount("tmpfs", "/system/mnt/vendor/opporeserve", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0771,uid=1000,gid=1000,size=16M") != 0)
+        klog("WARN: mount /system/mnt/vendor/opporeserve tmpfs failed: %d", errno);
 
     // Stage RAM-only HAL overlay into exec-enabled tmpfs at /system/debug_ramdisk
     if (mount("tmpfs", "/system/debug_ramdisk", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=64M") != 0) {
@@ -279,6 +314,7 @@ int main(void) {
     } else {
         klog("mounted exec-enabled tmpfs on /system/debug_ramdisk");
         copy_dir_recursive("/hal612", "/system/debug_ramdisk/hal612");
+        fix_odm_vintf_manifest();
         apply_bind_manifest("/system/debug_ramdisk/hal612/bind_mounts.txt");
     }
 

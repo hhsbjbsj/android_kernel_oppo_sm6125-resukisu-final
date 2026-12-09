@@ -299,10 +299,11 @@ static inline int popcount(unsigned int x) { return __builtin_popcount(x); }
 static inline int popcountl(unsigned long x) { return __builtin_popcountl(x); }
 static inline int popcountll(unsigned long long x) { return __builtin_popcountll(x); }
 EOF
-git clone --depth=1 --branch v1.1.1 https://github.com/tinyalsa/tinyalsa.git "$WORK/tinyalsa"
+mkdir -p "$WORK/tinyalsa"
+fetch_tar "https://android.googlesource.com/platform/external/tinyalsa/+archive/refs/tags/android-11.0.0_r48.tar.gz" "$WORK/tinyalsa"
 
-"$CC32" -O2 -fPIC -I"$WORK/tinyalsa/include" -c "$WORK/tinyalsa/src/pcm.c" -o "$WORK/tiny_pcm32.o"
-"$CC32" -O2 -fPIC -I"$WORK/tinyalsa/include" -c "$WORK/tinyalsa/src/mixer.c" -o "$WORK/tiny_mixer32.o"
+"$CC32" -O2 -fPIC -I"$WORK/tinyalsa/include" -c "$WORK/tinyalsa/pcm.c" -o "$WORK/tiny_pcm32.o"
+"$CC32" -O2 -fPIC -I"$WORK/tinyalsa/include" -c "$WORK/tinyalsa/mixer.c" -o "$WORK/tiny_mixer32.o"
 "$CXX32" -std=c++20 -O2 -fPIC -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations \
   -I"$WORK/audio_inc" -I"$WORK/tinyalsa/include" \
   -shared -static-libstdc++ -Wl,-soname,audio.primary.trinket.so \
@@ -310,8 +311,8 @@ git clone --depth=1 --branch v1.1.1 https://github.com/tinyalsa/tinyalsa.git "$W
   -llog -lm -o out/stage5c_gfx_hal/audio.primary.trinket.arm32.so
 "$STRIP" --strip-unneeded out/stage5c_gfx_hal/audio.primary.trinket.arm32.so
 
-"$CC64" -O2 -fPIC -I"$WORK/tinyalsa/include" -c "$WORK/tinyalsa/src/pcm.c" -o "$WORK/tiny_pcm64.o"
-"$CC64" -O2 -fPIC -I"$WORK/tinyalsa/include" -c "$WORK/tinyalsa/src/mixer.c" -o "$WORK/tiny_mixer64.o"
+"$CC64" -O2 -fPIC -I"$WORK/tinyalsa/include" -c "$WORK/tinyalsa/pcm.c" -o "$WORK/tiny_pcm64.o"
+"$CC64" -O2 -fPIC -I"$WORK/tinyalsa/include" -c "$WORK/tinyalsa/mixer.c" -o "$WORK/tiny_mixer64.o"
 "$CXX64" -std=c++20 -O2 -fPIC -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations \
   -I"$WORK/audio_inc" -I"$WORK/tinyalsa/include" \
   -shared -static-libstdc++ -Wl,-soname,audio.primary.trinket.so \

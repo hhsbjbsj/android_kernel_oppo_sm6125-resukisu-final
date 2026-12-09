@@ -398,9 +398,21 @@ if [ -f /dev/hal612/stage5c_vulkan32.so ]; then
     cp /dev/hal612/stage5c_vulkan32.so /dev/ovl32/upper/vulkan.adreno.so
     chmod 0755 /dev/ovl32/upper/vulkan.adreno.so
 fi
+if [ -f /dev/hal612/stage5c_audio64.so ]; then
+    cp /dev/hal612/stage5c_audio64.so /dev/ovl64/upper/audio.primary.trinket.so
+    chmod 0755 /dev/ovl64/upper/audio.primary.trinket.so
+fi
+if [ -f /dev/hal612/stage5c_audio32.so ]; then
+    cp /dev/hal612/stage5c_audio32.so /dev/ovl32/upper/audio.primary.trinket.so
+    chmod 0755 /dev/ovl32/upper/audio.primary.trinket.so
+fi
 mount -t overlay overlay -o lowerdir=/vendor/lib64/hw,upperdir=/dev/ovl64/upper,workdir=/dev/ovl64/work /vendor/lib64/hw 2>/dev/kmsg
 mount -t overlay overlay -o lowerdir=/vendor/lib/hw,upperdir=/dev/ovl32/upper,workdir=/dev/ovl32/work /vendor/lib/hw 2>/dev/kmsg
 chmod 0755 /vendor/lib64/hw /vendor/lib/hw 2>/dev/null
+if [ -f /dev/hal612/audio_policy_pchm30.xml ]; then
+    chmod 0644 /dev/hal612/audio_policy_pchm30.xml
+    mount -o bind /dev/hal612/audio_policy_pchm30.xml /vendor/etc/audio_policy_configuration.xml 2>/dev/kmsg
+fi
 # Whiteout legacy 4.14 HIDL soundtrigger in pure RAM overlayfs (replaced by AIDL soundtrigger3 stub)
 rm -f /vendor/lib/hw/*soundtrigger* /vendor/lib64/hw/*soundtrigger* /vendor/lib/hw/*sound_trigger* /vendor/lib64/hw/*sound_trigger* 2>/dev/null
 echo "[pchm30_setup_fw_early] overlay64/32 mounted: $(ls /vendor/lib64/hw/mapper.pchm30.so /vendor/lib64/hw/vulkan.adreno.so 2>&1)" > /dev/kmsg
@@ -642,6 +654,15 @@ def main() -> None:
     bt_hci_bin = args.gfx_hal_dir / "pchm30_bt_hci"
     if bt_hci_bin.is_file():
         add_file("hal612/pchm30_bt_hci", bt_hci_bin.read_bytes(), 0o100755)
+    audio64_so = args.gfx_hal_dir / "audio.primary.trinket.arm64.so"
+    audio32_so = args.gfx_hal_dir / "audio.primary.trinket.arm32.so"
+    if audio64_so.is_file():
+        add_file("hal612/stage5c_audio64.so", audio64_so.read_bytes(), 0o100755)
+    if audio32_so.is_file():
+        add_file("hal612/stage5c_audio32.so", audio32_so.read_bytes(), 0o100755)
+    audio_policy_xml = Path(__file__).resolve().parent.parent / "userspace/pchm30_drm_gfx/audio_policy_pchm30.xml"
+    if audio_policy_xml.is_file():
+        add_file("hal612/audio_policy_pchm30.xml", audio_policy_xml.read_bytes(), 0o100644)
 
     # QCOM Wi-Fi / DSP daemons + WCN3990 firmware
     for tool in ("rmtfs", "tqftpserv", "pd-mapper"):

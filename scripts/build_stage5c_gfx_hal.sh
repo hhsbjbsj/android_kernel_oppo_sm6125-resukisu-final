@@ -24,6 +24,7 @@ echo "Using Android API: $API"
 CXX64="$TOOLCHAIN/aarch64-linux-android${API}-clang++"
 CC64="$TOOLCHAIN/aarch64-linux-android${API}-clang"
 CXX32="$TOOLCHAIN/armv7a-linux-androideabi${API}-clang++"
+CC32="$TOOLCHAIN/armv7a-linux-androideabi${API}-clang"
 STRIP="$TOOLCHAIN/llvm-strip"
 
 WORK="/tmp/stage5c_gfx_work"
@@ -288,13 +289,45 @@ echo "=== 8c. Building pchm30_bt_hci (ARM64 AIDL IBluetoothHci V1 -> Linux hci0)
   -o out/stage5c_gfx_hal/pchm30_bt_hci
 "$STRIP" out/stage5c_gfx_hal/pchm30_bt_hci
 
+echo "=== 8d. Building audio.primary.trinket.so (ARM32 + ARM64, ALSA/QDSP6 + static tinyalsa) ==="
+mkdir -p "$WORK/audio_inc/hardware" "$WORK/audio_inc/system" "$WORK/audio_inc/cutils"
+fetch_tar "https://android.googlesource.com/platform/hardware/libhardware/+archive/refs/tags/android-11.0.0_r48/include/hardware.tar.gz" "$WORK/audio_inc/hardware"
+fetch_tar "https://android.googlesource.com/platform/system/media/+archive/refs/tags/android-11.0.0_r48/audio/include/system.tar.gz" "$WORK/audio_inc/system"
+cat > "$WORK/audio_inc/cutils/bitops.h" <<'EOF'
+#pragma once
+static inline int popcount(unsigned int x) { return __builtin_popcount(x); }
+static inline int popcountl(unsigned long x) { return __builtin_popcountl(x); }
+static inline int popcountll(unsigned long long x) { return __builtin_popcountll(x); }
+EOF
+git clone --depth=1 --branch v1.1.1 https://github.com/tinyalsa/tinyalsa.git "$WORK/tinyalsa"
+
+"$CC32" -O2 -fPIC -I"$WORK/tinyalsa/include" -c "$WORK/tinyalsa/src/pcm.c" -o "$WORK/tiny_pcm32.o"
+"$CC32" -O2 -fPIC -I"$WORK/tinyalsa/include" -c "$WORK/tinyalsa/src/mixer.c" -o "$WORK/tiny_mixer32.o"
+"$CXX32" -std=c++20 -O2 -fPIC -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations \
+  -I"$WORK/audio_inc" -I"$WORK/tinyalsa/include" \
+  -shared -static-libstdc++ -Wl,-soname,audio.primary.trinket.so \
+  userspace/pchm30_drm_gfx/audio_primary_pchm30.cpp "$WORK/tiny_pcm32.o" "$WORK/tiny_mixer32.o" \
+  -llog -lm -o out/stage5c_gfx_hal/audio.primary.trinket.arm32.so
+"$STRIP" --strip-unneeded out/stage5c_gfx_hal/audio.primary.trinket.arm32.so
+
+"$CC64" -O2 -fPIC -I"$WORK/tinyalsa/include" -c "$WORK/tinyalsa/src/pcm.c" -o "$WORK/tiny_pcm64.o"
+"$CC64" -O2 -fPIC -I"$WORK/tinyalsa/include" -c "$WORK/tinyalsa/src/mixer.c" -o "$WORK/tiny_mixer64.o"
+"$CXX64" -std=c++20 -O2 -fPIC -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations \
+  -I"$WORK/audio_inc" -I"$WORK/tinyalsa/include" \
+  -shared -static-libstdc++ -Wl,-soname,audio.primary.trinket.so \
+  userspace/pchm30_drm_gfx/audio_primary_pchm30.cpp "$WORK/tiny_pcm64.o" "$WORK/tiny_mixer64.o" \
+  -llog -lm -o out/stage5c_gfx_hal/audio.primary.trinket.arm64.so
+"$STRIP" --strip-unneeded out/stage5c_gfx_hal/audio.primary.trinket.arm64.so
+
 echo "=== 9. Verifying ELF dynamic dependencies ==="
 for f in out/stage5c_gfx_hal/mapper.pchm30.arm64.so \
          out/stage5c_gfx_hal/mapper.pchm30.arm32.so \
          out/stage5c_gfx_hal/pchm30_drm_allocator \
          out/stage5c_gfx_hal/pchm30_drm_hwc3 \
          out/stage5c_gfx_hal/pchm30_soft_soundtrigger \
-         out/stage5c_gfx_hal/pchm30_bt_hci; do
+         out/stage5c_gfx_hal/pchm30_bt_hci \
+         out/stage5c_gfx_hal/audio.primary.trinket.arm32.so \
+         out/stage5c_gfx_hal/audio.primary.trinket.arm64.so; do
   echo "--- $f ---"
   file "$f"
   readelf -d "$f" | grep -E "NEEDED|SONAME" || true
@@ -305,5 +338,7 @@ sha256sum out/stage5c_gfx_hal/mapper.pchm30.arm64.so \
           out/stage5c_gfx_hal/pchm30_drm_allocator \
           out/stage5c_gfx_hal/pchm30_drm_hwc3 \
           out/stage5c_gfx_hal/pchm30_soft_soundtrigger \
-          out/stage5c_gfx_hal/pchm30_bt_hci > out/stage5c_gfx_hal/SHA256SUMS.txt
+          out/stage5c_gfx_hal/pchm30_bt_hci \
+          out/stage5c_gfx_hal/audio.primary.trinket.arm32.so \
+          out/stage5c_gfx_hal/audio.primary.trinket.arm64.so > out/stage5c_gfx_hal/SHA256SUMS.txt
 cat out/stage5c_gfx_hal/SHA256SUMS.txt

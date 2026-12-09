@@ -60,6 +60,8 @@ jobs:
             out/stage5c_gfx_hal/pchm30_drm_hwc3
             out/stage5c_gfx_hal/pchm30_soft_soundtrigger
             out/stage5c_gfx_hal/pchm30_bt_hci
+            out/stage5c_gfx_hal/audio.primary.trinket.arm32.so
+            out/stage5c_gfx_hal/audio.primary.trinket.arm64.so
             out/stage5c_gfx_hal/SHA256SUMS.txt
           )
           if gh release view "$TAG" >/dev/null 2>&1; then

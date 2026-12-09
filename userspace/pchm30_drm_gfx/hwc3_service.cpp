@@ -308,16 +308,30 @@ class DrmDisplay {
     }
 
     void setBrightness(float brightness) {
+        std::lock_guard<std::mutex> lk(mutex_);
+        setBrightnessLocked(brightness, /*allow_during_modeset=*/false);
+    }
+
+    void setBrightnessLocked(float brightness, bool allow_during_modeset) {
         if (backlight_path_.empty() || max_brightness_ <= 0) return;
         float clamped = std::clamp(brightness, 0.0f, 1.0f);
-        last_brightness_ = clamped;
+        if (clamped > 0.0f) {
+            last_brightness_ = clamped;
+        }
+        // Defer turning backlight ON until after the first valid frame's atomic modeset + VBlank
+        // completes, eliminating wake-up / charging-animation screen flash and stale-GRAM flicker.
+        if (!allow_during_modeset && clamped > 0.0f && (!power_on_ || need_modeset_)) {
+            return;
+        }
         int val = (clamped <= 0.0f) ? 0 : std::max(1, static_cast<int>(llround(clamped * max_brightness_)));
+        if (val == last_hw_brightness_) return;
         int fd = open(backlight_path_.c_str(), O_WRONLY | O_CLOEXEC);
         if (fd >= 0) {
             char buf[32];
             int n = snprintf(buf, sizeof(buf), "%d\n", val);
             if (n > 0) (void)write(fd, buf, static_cast<size_t>(n));
             close(fd);
+            last_hw_brightness_ = val;
         }
     }
 
@@ -326,7 +340,7 @@ class DrmDisplay {
         if (on == power_on_ && !need_modeset_) return true;
         power_on_ = on;
         if (!on) {
-            setBrightness(0.0f);
+            setBrightnessLocked(0.0f, /*allow_during_modeset=*/true);
             drmModeAtomicReq* req = drmModeAtomicAlloc();
             if (req) {
                 drmModeAtomicAddProperty(req, plane_id_, prop_plane_fb_id_, 0);
@@ -424,14 +438,16 @@ class DrmDisplay {
             }
         }
 
-        // Wait on acquire fence before scanout if IN_FENCE_FD unavailable or modeset needed
-        int in_fence = acquire_fence_fd;
-        if (in_fence >= 0 && (!prop_plane_in_fence_ || need_modeset_)) {
-            struct pollfd pfd{in_fence, POLLIN, 0};
-            poll(&pfd, 1, 200);
-            close(in_fence);
-            in_fence = -1;
+        // ALWAYS wait on the GPU acquire fence before scanning out on SM6125 MDP5.
+        // Passing Turnip Vulkan sync_file directly via IN_FENCE_FD on blocking commits can race
+        // with Adreno 610 tile writeback during heavy animations (charging / wake / fade), producing black tiles.
+        if (acquire_fence_fd >= 0) {
+            struct pollfd pfd{acquire_fence_fd, POLLIN, 0};
+            poll(&pfd, 1, 500);
+            close(acquire_fence_fd);
+            acquire_fence_fd = -1;
         }
+        int in_fence = -1;
 
         drmModeAtomicReq* req = drmModeAtomicAlloc();
         if (!req) {
@@ -512,8 +528,15 @@ class DrmDisplay {
 
         if (need_modeset_) {
             need_modeset_ = false;
+            // Wait one VBlank after modeset so the first rendered frame is fully latched into the panel
+            // before turning on the backlight (prevents wake-up flash / partial-frame glitch).
+            drmVBlank vbl{};
+            vbl.request.type = static_cast<drmVBlankSeqType>(
+                DRM_VBLANK_RELATIVE | (crtc_index_ == 1 ? DRM_VBLANK_SECONDARY : 0));
+            vbl.request.sequence = 1;
+            drmWaitVBlank(drm_fd_, &vbl);
             float bl = (last_brightness_ > 0.0f) ? last_brightness_ : 0.85f;
-            setBrightness(bl);
+            setBrightnessLocked(bl, /*allow_during_modeset=*/true);
             ALOGI("DRM atomic modeset succeeded! (%ux%u@60Hz fb=%u bl=%.2f)",
                   width_, height_, buf.fb_id, bl);
         }
@@ -594,6 +617,7 @@ class DrmDisplay {
     std::string backlight_path_;
     int max_brightness_ = 2047;
     float last_brightness_ = 0.85f;
+    int last_hw_brightness_ = -1;
     bool power_on_ = true;
     bool need_modeset_ = true;
     uint64_t frame_count_ = 0;

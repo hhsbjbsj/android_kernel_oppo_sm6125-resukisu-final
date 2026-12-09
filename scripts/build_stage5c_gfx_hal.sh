@@ -344,8 +344,9 @@ echo "=== 8e. Building pchm30_cam_test (ARM64 Media Controller + V4L2 MPLANE RAW
 "$STRIP" out/stage5c_gfx_hal/pchm30_cam_test
 
 echo "=== 8f. Building pchm30_cam_provider (ARM64 AIDL ICameraProvider V3 + SoftISP + JPEG) ==="
-mkdir -p "$WORK/cam_meta" "$WORK/cam_inc/cutils" "$WORK/cam_inc/log" "$WORK/cam_inc/stb"
+mkdir -p "$WORK/cam_meta" "$WORK/cam_priv" "$WORK/cam_inc/cutils" "$WORK/cam_inc/log" "$WORK/cam_inc/stb"
 fetch_tar "https://android.googlesource.com/platform/system/media/+archive/refs/heads/android16-release/camera.tar.gz" "$WORK/cam_meta"
+fetch_tar "https://android.googlesource.com/platform/system/media/+archive/refs/heads/android16-release/private/camera/include.tar.gz" "$WORK/cam_priv"
 curl -fsSL --retry 5 --retry-all-errors \
   "https://raw.githubusercontent.com/nothings/stb/master/stb_image_write.h" \
   -o "$WORK/cam_inc/stb/stb_image_write.h"
@@ -381,10 +382,10 @@ cat > "$WORK/cam_inc/log/log.h" <<'EOF'
 #endif
 EOF
 "$CC64" -O2 -fPIC -Wno-unused-parameter -Wno-sign-compare \
-  -I"$WORK/cam_meta/include" -I"$WORK/cam_meta/src" -I"$WORK/cam_inc" \
+  -I"$WORK/cam_meta/include" -I"$WORK/cam_meta/src" -I"$WORK/cam_priv" -I"$WORK/cam_inc" \
   -c "$WORK/cam_meta/src/camera_metadata.c" -o "$WORK/camera_metadata.o"
 "$CXX64" "${COMMON_FLAGS[@]}" "${COMMON_INC[@]}" \
-  -I"$WORK/cam_meta/include" -I"$WORK/cam_inc" -I"$WORK/cam_inc/stb" \
+  -I"$WORK/cam_meta/include" -I"$WORK/cam_priv" -I"$WORK/cam_inc" -I"$WORK/cam_inc/stb" \
   -Wno-missing-field-initializers -static-libstdc++ \
   userspace/pchm30_drm_gfx/cam_provider_service.cpp "$WORK/camera_metadata.o" "$WORK/libaidl_gfx.a" \
   -L"$WORK/stub_lib" -lbinder_ndk -llog -lm \

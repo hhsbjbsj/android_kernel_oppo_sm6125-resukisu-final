@@ -216,11 +216,20 @@ jobs:
           cd ack
           export CCACHE_DIR="$HOME/.ccache"
           export CCACHE_MAXSIZE="5G"
+
+          # Apply official KernelSU ddk-lkm modpost patch AFTER Image.gz is already built:
+          # allows kernelsu.ko to reference unexported kernel symbols resolved at boot by ksuinit via /proc/kallsyms
+          # and emits an empty __versions section (size=0) required by ksuinit / check_symbol.
+          MODPOST=scripts/mod/modpost.c
+          sed -i -E 's/^([[:space:]]*)check_exports\(mod\);/\1\/\/ check_exports(mod);/' "$MODPOST"
+          sed -i -E 's/^([[:space:]]*)s->module = exp->module;/\1\/\/ s->module = exp->module;/' "$MODPOST"
+          sed -i 's/^static void check_exports(/static void __attribute__((unused)) check_exports(/' "$MODPOST"
+          sed -i 's/__version_ext_names\\") =\\n/__version_ext_names\\") = \\"\\"\\n/' "$MODPOST"
+          rm -f out/scripts/mod/modpost out/Module.symvers
+
           MAKE_PREP=(O=out ARCH=arm64 CC="ccache clang" LLVM=1 LLVM_IAS=1)
-          make "${MAKE_PREP[@]}" -j"$(nproc)" headers_install modules_prepare vmlinux.symvers 2>&1 | tee ../reports/ksu-prep.log
-          if [ -f out/vmlinux.symvers ] && [ ! -f out/Module.symvers ]; then
-            cp out/vmlinux.symvers out/Module.symvers
-          fi
+          make "${MAKE_PREP[@]}" -j"$(nproc)" headers_install modules_prepare 2>&1 | tee ../reports/ksu-prep.log
+
           MAKE_KSU=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1)
           set +e
           timeout 10m make "${MAKE_KSU[@]}" -j"$(nproc)" \
@@ -236,7 +245,13 @@ jobs:
             done
             exit 1
           fi
+
+          # Verify every undefined symbol in kernelsu.ko exists in OUR exact out/vmlinux and __versions size == 0
+          gcc "$GITHUB_WORKSPACE/KernelSU/kernel/tools/check_symbol.c" -o /tmp/ksu_check_symbol
+          /tmp/ksu_check_symbol "$GITHUB_WORKSPACE/KernelSU/kernel/kernelsu.ko" out/vmlinux
+
           cp "$GITHUB_WORKSPACE/KernelSU/kernel/kernelsu.ko" out/kernelsu.ko
+          llvm-strip -d out/kernelsu.ko
           ls -lh out/kernelsu.ko
           modinfo out/kernelsu.ko || true
 

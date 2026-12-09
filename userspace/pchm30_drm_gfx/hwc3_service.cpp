@@ -161,6 +161,7 @@ class DrmDisplay {
         for (const char* path : nodes) {
             int fd = open(path, O_RDWR | O_CLOEXEC);
             if (fd < 0) continue;
+            drmSetMaster(fd);
             drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1);
             drmSetClientCap(fd, DRM_CLIENT_CAP_ATOMIC, 1);
             drmModeRes* res = drmModeGetResources(fd);

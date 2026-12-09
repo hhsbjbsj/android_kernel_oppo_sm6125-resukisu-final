@@ -198,8 +198,10 @@ on early-init
 on init
     exec - root root -- /system/bin/sh /dev/hal612/setup_fw_early.sh
     start keymaster-4-0
-    start pchm30_drm_allocator
+    # CRITICAL: Start hwc3 BEFORE allocator and wait briefly so hwc3 ALWAYS owns /dev/dri/card1 DRM Master!
     start pchm30_drm_hwc3
+    exec - root root -- /system/bin/sleep 1
+    start pchm30_drm_allocator
     start pchm30_soft_soundtrigger
 
 on post-fs
@@ -445,9 +447,11 @@ echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
         sleep 2
     done
     sleep 2
+    settings put global stay_on_while_plugged_in 7 2>/dev/null
     settings put system screen_off_timeout 600000 2>/dev/null
     settings put system screen_brightness_mode 0 2>/dev/null
-    settings put system screen_brightness 1500 2>/dev/null
+    settings put system screen_brightness_float 0.75 2>/dev/null
+    settings put system screen_brightness 200 2>/dev/null
     echo 1500 > /sys/class/backlight/5e94000.dsi.0/brightness 2>/dev/null
     if [ -w /sys/bus/spi/devices/spi0.0/load_fw ] && ! grep -q 'ready=1' /sys/bus/spi/devices/spi0.0/fw_info 2>/dev/null; then
         echo 1 > /sys/bus/spi/devices/spi0.0/load_fw 2>/dev/kmsg

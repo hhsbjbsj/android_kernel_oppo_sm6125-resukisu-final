@@ -58,7 +58,9 @@ class Pchm30Allocator : public BnAllocator {
             card_fd_ = open("/dev/dri/card0", O_RDWR | O_CLOEXEC);
         }
         if (card_fd_ >= 0) {
-            ALOGI("Opened DRM card fallback (fd=%d)", card_fd_);
+            /* NEVER hold DRM Master on card1 (must belong exclusively to pchm30_drm_hwc3)! */
+            ioctl(card_fd_, DRM_IOCTL_DROP_MASTER, 0);
+            ALOGI("Opened DRM card fallback (fd=%d, dropped master)", card_fd_);
         }
     }
 

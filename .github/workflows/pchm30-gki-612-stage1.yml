@@ -50,10 +50,10 @@ jobs:
           echo "ACK HEAD: $(git -C ack rev-parse HEAD)"
           echo "ACK kernelversion: $(make -s -C ack kernelversion)"
 
-      - name: Clone official KernelSU (LKM mode for Android 16 / Linux 6.12)
+      - name: Clone official KernelSU v3.3.1 (exact match for Manager v3.3.1 / uapi 5)
         run: |
           set -Eeuo pipefail
-          git clone https://github.com/tiann/KernelSU.git KernelSU
+          git clone --branch v3.3.1 https://github.com/tiann/KernelSU.git KernelSU
           echo "KernelSU HEAD: $(git -C KernelSU rev-parse --short HEAD) (commits=$(git -C KernelSU rev-list --count HEAD))"
 
       - name: Install Clang 19 (fallback 18) + LLD + kernel build dependencies

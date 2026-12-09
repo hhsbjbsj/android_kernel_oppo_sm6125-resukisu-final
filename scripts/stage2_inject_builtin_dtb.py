@@ -333,13 +333,23 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
     if ath_mac.is_file():
         am_text = ath_mac.read_text(encoding="utf-8")
         if "pchm30_vdev_diag" not in am_text:
+            # Forward-declare ath10k_scan_stop and extern quirk right before ath10k_vdev_start_restart
+            target_m0 = "static int ath10k_vdev_start_restart(struct ath10k_vif *arvif,\n"
+            if target_m0 not in am_text:
+                raise SystemExit("[FATAL] Could not locate ath10k_vdev_start_restart in ath10k/mac.c")
+            decl_m0 = (
+                "extern unsigned int ath10k_pchm30_vdev_quirk;\n"
+                "static int ath10k_scan_stop(struct ath10k *ar);\n\n"
+            )
+            am_text = am_text.replace(target_m0, decl_m0 + target_m0, 1)
+
+            # 1) Pre-vdev_start diagnostics + live-switchable STA quirks (bits 0..11)
             target_m = '\tath10k_dbg(ar, ATH10K_DBG_MAC,\n\t\t   "mac vdev %d start center_freq %d phymode %s\\n",\n'
             if target_m not in am_text:
                 raise SystemExit("[FATAL] Could not locate mac vdev start dbg in ath10k/mac.c")
             diag_m = (
                 '\t/* pchm30_vdev_diag */\n'
                 '\t{\n'
-                '\t\textern unsigned int ath10k_pchm30_vdev_quirk;\n'
                 '\t\tif (ath10k_pchm30_vdev_quirk & 1) {\n'
                 '\t\t\tif (!arg.bcn_intval) arg.bcn_intval = 100;\n'
                 '\t\t\tif (!arg.dtim_period) arg.dtim_period = 1;\n'
@@ -352,18 +362,142 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                 '\t\t\targ.channel.max_power = chandef->chan->max_power;\n'
                 '\t\t\targ.channel.max_reg_power = chandef->chan->max_reg_power;\n'
                 '\t\t}\n'
-                '\t\tif (ath10k_pchm30_vdev_quirk & 16)\n'
-                '\t\t\tath10k_wmi_dbglog_cfg(ar, 0xffffffffULL, 0);\n'
-                '\t\tath10k_info(ar, "vdev_start q=0x%x id=%u type=%u restart=%d freq=%u cf1=%u cf2=%u mode=%u bcn=%u dtim=%u pwr=%u/%u ant=%u\\n",\n'
-                '\t\t\t    ath10k_pchm30_vdev_quirk, arg.vdev_id, arvif->vdev_type, restart,\n'
-                '\t\t\t    arg.channel.freq, arg.channel.band_center_freq1, arg.channel.band_center_freq2,\n'
-                '\t\t\t    arg.channel.mode, arg.bcn_intval, arg.dtim_period,\n'
-                '\t\t\t    arg.channel.max_power, arg.channel.max_reg_power, arg.channel.max_antenna_gain);\n'
+                '\t\tif ((ath10k_pchm30_vdev_quirk & 0x80) && arvif->vdev_type == WMI_VDEV_TYPE_STA && !arg.ssid_len) {\n'
+                '\t\t\tif (arvif->vif->cfg.ssid_len > 0) {\n'
+                '\t\t\t\targ.ssid = arvif->vif->cfg.ssid;\n'
+                '\t\t\t\targ.ssid_len = arvif->vif->cfg.ssid_len;\n'
+                '\t\t\t} else {\n'
+                '\t\t\t\targ.ssid = "PCHM30";\n'
+                '\t\t\t\targ.ssid_len = 6;\n'
+                '\t\t\t}\n'
+                '\t\t}\n'
+                '\t\tif ((ath10k_pchm30_vdev_quirk & 0x200) && ar->scan.state != ATH10K_SCAN_IDLE) {\n'
+                '\t\t\tint sret = ath10k_scan_stop(ar);\n'
+                '\t\t\tath10k_info(ar, "pre_vdev_scan_stop state=%d ret=%d\\n", ar->scan.state, sret);\n'
+                '\t\t}\n'
+                '\t\tif ((ath10k_pchm30_vdev_quirk & 0x20) && arvif->vdev_type == WMI_VDEV_TYPE_STA && !restart) {\n'
+                '\t\t\tconst u8 *paddr = ((ath10k_pchm30_vdev_quirk & 0x40) && is_valid_ether_addr(arvif->vif->bss_conf.bssid))\n'
+                '\t\t\t\t? arvif->vif->bss_conf.bssid : arvif->vif->addr;\n'
+                '\t\t\tstruct ath10k_peer *p;\n'
+                '\t\t\tspin_lock_bh(&ar->data_lock);\n'
+                '\t\t\tp = ath10k_peer_find(ar, arvif->vdev_id, paddr);\n'
+                '\t\t\tspin_unlock_bh(&ar->data_lock);\n'
+                '\t\t\tif (!p) {\n'
+                '\t\t\t\tint pret = ath10k_peer_create(ar, arvif->vif, NULL, arvif->vdev_id, paddr, WMI_PEER_TYPE_DEFAULT);\n'
+                '\t\t\t\tath10k_info(ar, "pre_vdev_peer_create id=%u addr=%pM ret=%d peers=%d\\n", arvif->vdev_id, paddr, pret, ar->num_peers);\n'
+                '\t\t\t}\n'
+                '\t\t}\n'
+                '\t\tath10k_info(ar, "vdev_start q=0x%x id=%u type=%u sub=%u r=%d f=%u/%u m=%u b=%u d=%u ssid=%u p=%d st=%d sc=%d free=0x%llx bssid=%pM\\n",\n'
+                '\t\t\t    ath10k_pchm30_vdev_quirk, arg.vdev_id, arvif->vdev_type, arvif->vdev_subtype, restart,\n'
+                '\t\t\t    arg.channel.freq, arg.channel.band_center_freq1, arg.channel.mode,\n'
+                '\t\t\t    arg.bcn_intval, arg.dtim_period, arg.ssid_len,\n'
+                '\t\t\t    ar->num_peers, ar->num_started_vdevs, ar->scan.state,\n'
+                '\t\t\t    (unsigned long long)ar->free_vdev_map, arvif->vif->bss_conf.bssid);\n'
                 '\t}\n'
             )
             am_text = am_text.replace(target_m, diag_m + target_m, 1)
+
+            # 2) Optional skip of STA PS setup (bit 8 = 0x100)
+            target_ps = "\tif (arvif->vif->type != NL80211_IFTYPE_STATION)\n\t\treturn 0;\n"
+            if target_ps not in am_text:
+                raise SystemExit("[FATAL] Could not locate ath10k_mac_vif_setup_ps guard in ath10k/mac.c")
+            rep_ps = target_ps + "\tif (ath10k_pchm30_vdev_quirk & 0x100)\n\t\treturn 0;\n"
+            am_text = am_text.replace(target_ps, rep_ps, 1)
+
+            # 3) P2P_DEVICE as WMI_VDEV_TYPE_AP (bit 12 = 0x1000, matching qcacld-3.0 to prevent STA+STA rejection)
+            target_p2p = (
+                "\tcase NL80211_IFTYPE_P2P_DEVICE:\n"
+                "\t\tarvif->vdev_type = WMI_VDEV_TYPE_STA;\n"
+            )
+            if target_p2p not in am_text:
+                raise SystemExit("[FATAL] Could not locate NL80211_IFTYPE_P2P_DEVICE in ath10k/mac.c")
+            rep_p2p = (
+                "\tcase NL80211_IFTYPE_P2P_DEVICE:\n"
+                "\t\tarvif->vdev_type = (ath10k_pchm30_vdev_quirk & 0x1000) ? WMI_VDEV_TYPE_AP : WMI_VDEV_TYPE_STA;\n"
+            )
+            am_text = am_text.replace(target_p2p, rep_p2p, 1)
+
+            # 4) Log vdev_create + optional skip STA PS params in add_interface (bit 8) + optional kickout (bit 11)
+            target_vc = (
+                "\tret = ath10k_wmi_vdev_create(ar, arvif->vdev_id, arvif->vdev_type,\n"
+                "\t\t\t\t     arvif->vdev_subtype, vif->addr);\n"
+            )
+            if target_vc not in am_text:
+                raise SystemExit("[FATAL] Could not locate ath10k_wmi_vdev_create in ath10k/mac.c")
+            rep_vc = (
+                '\tath10k_info(ar, "vdev_create id=%u type=%u sub=%u iftype=%d mac=%pM free=0x%llx peers=%d\\n",\n'
+                '\t\t    arvif->vdev_id, arvif->vdev_type, arvif->vdev_subtype, vif->type, vif->addr,\n'
+                '\t\t    (unsigned long long)ar->free_vdev_map, ar->num_peers);\n'
+                + target_vc
+            )
+            am_text = am_text.replace(target_vc, rep_vc, 1)
+
+            target_staps = "\tif (arvif->vdev_type == WMI_VDEV_TYPE_STA) {\n\t\tparam = WMI_STA_PS_PARAM_RX_WAKE_POLICY;\n"
+            if target_staps not in am_text:
+                raise SystemExit("[FATAL] Could not locate STA PS params in ath10k_add_interface")
+            rep_staps = (
+                "\tif ((ath10k_pchm30_vdev_quirk & 0x800) && arvif->vdev_type == WMI_VDEV_TYPE_STA)\n"
+                "\t\tath10k_mac_set_kickout(arvif);\n"
+                "\tif (arvif->vdev_type == WMI_VDEV_TYPE_STA && !(ath10k_pchm30_vdev_quirk & 0x100)) {\n"
+                "\t\tparam = WMI_STA_PS_PARAM_RX_WAKE_POLICY;\n"
+            )
+            am_text = am_text.replace(target_staps, rep_staps, 1)
+
+            # 5) Clean up any STA self-peer in ath10k_remove_interface before vdev_delete
+            target_vd = "\tret = ath10k_wmi_vdev_delete(ar, arvif->vdev_id);\n"
+            if target_vd not in am_text:
+                raise SystemExit("[FATAL] Could not locate ath10k_wmi_vdev_delete in ath10k/mac.c")
+            rep_vd = (
+                '\tath10k_info(ar, "vdev_delete id=%u type=%u peers=%d\\n", arvif->vdev_id, arvif->vdev_type, ar->num_peers);\n'
+                '\tif (arvif->vdev_type == WMI_VDEV_TYPE_STA) {\n'
+                '\t\tbool has_sp;\n'
+                '\t\tspin_lock_bh(&ar->data_lock);\n'
+                '\t\thas_sp = !!ath10k_peer_find(ar, arvif->vdev_id, vif->addr);\n'
+                '\t\tspin_unlock_bh(&ar->data_lock);\n'
+                '\t\tif (has_sp)\n'
+                '\t\t\tath10k_peer_delete(ar, arvif->vdev_id, vif->addr);\n'
+                '\t}\n'
+                + target_vd
+            )
+            am_text = am_text.replace(target_vd, rep_vd, 1)
+
+            # 6) Handle pre-created peer cleanly in ath10k_sta_state (reuse if BSSID peer already exists, or delete temp self-peer if bit 10)
+            target_ss = (
+                "\t\tret = ath10k_peer_create(ar, vif, sta, arvif->vdev_id,\n"
+                "\t\t\t\t\t sta->addr, peer_type);\n"
+            )
+            if target_ss not in am_text:
+                raise SystemExit("[FATAL] Could not locate ath10k_peer_create in ath10k_sta_state")
+            rep_ss = (
+                "\t\t{\n"
+                "\t\t\tbool pre_exists = false, has_sp = false;\n"
+                "\t\t\tspin_lock_bh(&ar->data_lock);\n"
+                "\t\t\tpeer = ath10k_peer_find(ar, arvif->vdev_id, sta->addr);\n"
+                "\t\t\tif (peer) {\n"
+                "\t\t\t\tpeer->vif = vif;\n"
+                "\t\t\t\tpeer->sta = sta;\n"
+                "\t\t\t\tpre_exists = true;\n"
+                "\t\t\t} else if ((ath10k_pchm30_vdev_quirk & 0x400) && arvif->vdev_type == WMI_VDEV_TYPE_STA) {\n"
+                "\t\t\t\tstruct ath10k_peer *sp = ath10k_peer_find(ar, arvif->vdev_id, vif->addr);\n"
+                "\t\t\t\tif (sp && !sp->sta)\n"
+                "\t\t\t\t\thas_sp = true;\n"
+                "\t\t\t}\n"
+                "\t\t\tspin_unlock_bh(&ar->data_lock);\n"
+                "\t\t\tif (has_sp)\n"
+                "\t\t\t\tath10k_peer_delete(ar, arvif->vdev_id, vif->addr);\n"
+                "\t\t\tif (pre_exists) {\n"
+                '\t\t\t\tath10k_info(ar, "sta_state reusing pre-created peer %pM on vdev %u\\n", sta->addr, arvif->vdev_id);\n'
+                "\t\t\t\tret = 0;\n"
+                "\t\t\t} else {\n"
+                "\t\t\t\tret = ath10k_peer_create(ar, vif, sta, arvif->vdev_id,\n"
+                "\t\t\t\t\t\t\t sta->addr, peer_type);\n"
+                "\t\t\t}\n"
+                "\t\t}\n"
+            )
+            am_text = am_text.replace(target_ss, rep_ss, 1)
+
             ath_mac.write_text(am_text, encoding="utf-8")
-            print("[PASS] Added pchm30_vdev_quirk + vdev_start diagnostic to drivers/net/wireless/ath/ath10k/mac.c")
+            print("[PASS] Added pchm30_vdev_quirk v16 STA peer/ssid/ps/p2p hooks to drivers/net/wireless/ath/ath10k/mac.c")
 
     ath_wmi_tlv = kernel_dir / "drivers/net/wireless/ath/ath10k/wmi-tlv.c"
     if ath_wmi_tlv.is_file():

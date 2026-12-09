@@ -439,8 +439,42 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                 raise SystemExit("[FATAL] Could not locate cur_mode init in drivers/media/i2c/hi846.c")
             h_text = h_text.replace(old_mode, new_mode, 1)
 
+            old_ctrl = (
+                "\tret = pm_runtime_get_if_in_use(&client->dev);\n"
+                "\tif (!ret || ret == -EAGAIN)\n"
+                "\t\treturn 0;\n"
+            )
+            new_ctrl = (
+                "\tret = pm_runtime_get_if_in_use(&client->dev);\n"
+                "\tif (!ret || ret == -EAGAIN)\n"
+                "\t\treturn 0;\n"
+                "\tret = 0;\n"
+            )
+            if old_ctrl not in h_text:
+                raise SystemExit("[FATAL] Could not locate pm_runtime_get_if_in_use in drivers/media/i2c/hi846.c")
+            h_text = h_text.replace(old_ctrl, new_ctrl, 1)
+
             hi846_c.write_text(h_text, encoding="utf-8")
-            print("[PASS] Patched drivers/media/i2c/hi846.c (reset pulse + 5ms delay + 4-lane default 1632x1224 mode)")
+            print("[PASS] Patched drivers/media/i2c/hi846.c (reset pulse + 5ms delay + 4-lane default + set_ctrl ret=0)")
+
+    # 4c8. Fix CAMSS vfe_put() GDSC teardown order: power off child VFE GDSC before parent CAMSS_TOP_GDSC
+    vfe_c = kernel_dir / "drivers/media/platform/qcom/camss/camss-vfe.c"
+    if vfe_c.is_file():
+        v_text = vfe_c.read_text(encoding="utf-8")
+        old_vput = (
+            "\t\tcamss_disable_clocks(vfe->nclocks, vfe->clock);\n"
+            "\t\tpm_runtime_put_sync(vfe->camss->dev);\n"
+            "\t\tvfe->res->hw_ops->pm_domain_off(vfe);\n"
+        )
+        new_vput = (
+            "\t\tcamss_disable_clocks(vfe->nclocks, vfe->clock);\n"
+            "\t\tvfe->res->hw_ops->pm_domain_off(vfe);\n"
+            "\t\tpm_runtime_put_sync(vfe->camss->dev);\n"
+        )
+        if old_vput in v_text:
+            v_text = v_text.replace(old_vput, new_vput, 1)
+            vfe_c.write_text(v_text, encoding="utf-8")
+            print("[PASS] Patched drivers/media/platform/qcom/camss/camss-vfe.c vfe_put() GDSC order")
 
     # 4d. Allow Android 17 wificond NL80211_CMD_TRIGGER_SCAN on WCN3990 ath10k_snoc:
     #     gracefully strip NL80211_SCAN_FLAG_RANDOM_ADDR when wiphy lacks random-MAC scan feature instead of -EOPNOTSUPP (95)!

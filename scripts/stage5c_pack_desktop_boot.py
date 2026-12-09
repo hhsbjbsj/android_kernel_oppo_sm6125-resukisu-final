@@ -77,6 +77,10 @@ def patch_vendor_manifest(xml_text: str) -> bytes:
             or "android.hardware.soundtrigger" in block
             or "android.hardware.camera.provider" in block
             or "<name>android.hardware.bluetooth</name>" in block
+            or "vendor.qti.hardware.btconfigstore" in block
+            or "vendor.qti.hardware.bluetooth_audio" in block
+            or "vendor.qti.hardware.bluetooth_sar" in block
+            or "android.hardware.bluetooth.audio" in block
         ):
             return ""
         return block
@@ -200,9 +204,12 @@ on early-init
     setprop persist.graphics.egl angle
     setprop debug.hwui.renderer skiagl
     setprop ro.hwui.use_vulkan false
-    setprop debug.sf.disable_backpressure 1
-    setprop debug.sf.latch_unsignaled 1
+    setprop debug.sf.disable_backpressure 0
+    setprop debug.sf.latch_unsignaled 0
     setprop ro.surface_flinger.use_color_management false
+    # Unblock ColorOS 17 com.android.bluetooth on mainline hci0 (skip missing QTI HIDL btconfigstore / a2dp offload)
+    setprop ro.vendor.bluetooth.btconfigstore false
+    setprop persist.bluetooth.a2dp_offload.disabled true
 
 on init
     exec - root root -- /system/bin/sh /dev/hal612/setup_fw_early.sh

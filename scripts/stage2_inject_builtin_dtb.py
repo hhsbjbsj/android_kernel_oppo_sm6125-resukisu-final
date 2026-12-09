@@ -311,23 +311,112 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             nl80211_c.write_text(nl_text, encoding="utf-8")
             print("[PASS] Patched net/wireless/nl80211.c to strip unsupported NL80211_SCAN_FLAG_RANDOM_ADDR gracefully")
 
-    # 4e. Log exact WMI_VDEV_START_REQUEST / RESP fields in ath10k for WCN3990 WLAN.HL.3.0.2 bringup diagnostics
+    # 4e. WCN3990 WLAN.HL.3.0.2 vdev_start live quirk switcher + WMI diagnostics (zero header/Kconfig churn!)
+    ath_core = kernel_dir / "drivers/net/wireless/ath/ath10k/core.c"
+    if ath_core.is_file():
+        ac_text = ath_core.read_text(encoding="utf-8")
+        if "ath10k_pchm30_vdev_quirk" not in ac_text:
+            target_c = "module_param(fw_diag_log, bool, 0644);\n"
+            if target_c not in ac_text:
+                raise SystemExit("[FATAL] Could not locate fw_diag_log module_param in ath10k/core.c")
+            patch_c = (
+                "unsigned int ath10k_pchm30_vdev_quirk = 1;\n"
+                "EXPORT_SYMBOL(ath10k_pchm30_vdev_quirk);\n"
+                "module_param_named(pchm30_vdev_quirk, ath10k_pchm30_vdev_quirk, uint, 0644);\n"
+                + target_c
+            )
+            ac_text = ac_text.replace(target_c, patch_c, 1)
+            ath_core.write_text(ac_text, encoding="utf-8")
+            print("[PASS] Added pchm30_vdev_quirk module_param to drivers/net/wireless/ath/ath10k/core.c")
+
     ath_mac = kernel_dir / "drivers/net/wireless/ath/ath10k/mac.c"
     if ath_mac.is_file():
         am_text = ath_mac.read_text(encoding="utf-8")
         if "pchm30_vdev_diag" not in am_text:
             target_m = '\tath10k_dbg(ar, ATH10K_DBG_MAC,\n\t\t   "mac vdev %d start center_freq %d phymode %s\\n",\n'
-            if target_m in am_text:
-                diag_m = (
-                    '\t/* pchm30_vdev_diag */\n'
-                    '\tath10k_info(ar, "vdev_start id=%u type=%u restart=%d freq=%u cf1=%u cf2=%u mode=%u bcn=%u dtim=%u pwr=%u/%u ant=%u\\n",\n'
-                    '\t\t    arg.vdev_id, arvif->vdev_type, restart, arg.channel.freq, arg.channel.band_center_freq1,\n'
-                    '\t\t    arg.channel.band_center_freq2, arg.channel.mode, arg.bcn_intval, arg.dtim_period,\n'
-                    '\t\t    arg.channel.max_power, arg.channel.max_reg_power, arg.channel.max_antenna_gain);\n'
+            if target_m not in am_text:
+                raise SystemExit("[FATAL] Could not locate mac vdev start dbg in ath10k/mac.c")
+            diag_m = (
+                '\t/* pchm30_vdev_diag */\n'
+                '\t{\n'
+                '\t\textern unsigned int ath10k_pchm30_vdev_quirk;\n'
+                '\t\tif (ath10k_pchm30_vdev_quirk & 1) {\n'
+                '\t\t\tif (!arg.bcn_intval) arg.bcn_intval = 100;\n'
+                '\t\t\tif (!arg.dtim_period) arg.dtim_period = 1;\n'
+                '\t\t}\n'
+                '\t\tif (ath10k_pchm30_vdev_quirk & 2) {\n'
+                '\t\t\targ.channel.allow_ht = true;\n'
+                '\t\t\targ.channel.allow_vht = true;\n'
+                '\t\t}\n'
+                '\t\tif (ath10k_pchm30_vdev_quirk & 8) {\n'
+                '\t\t\targ.channel.max_power = chandef->chan->max_power;\n'
+                '\t\t\targ.channel.max_reg_power = chandef->chan->max_reg_power;\n'
+                '\t\t}\n'
+                '\t\tif (ath10k_pchm30_vdev_quirk & 16)\n'
+                '\t\t\tath10k_wmi_dbglog_cfg(ar, 0xffffffffULL, 0);\n'
+                '\t\tath10k_info(ar, "vdev_start q=0x%x id=%u type=%u restart=%d freq=%u cf1=%u cf2=%u mode=%u bcn=%u dtim=%u pwr=%u/%u ant=%u\\n",\n'
+                '\t\t\t    ath10k_pchm30_vdev_quirk, arg.vdev_id, arvif->vdev_type, restart,\n'
+                '\t\t\t    arg.channel.freq, arg.channel.band_center_freq1, arg.channel.band_center_freq2,\n'
+                '\t\t\t    arg.channel.mode, arg.bcn_intval, arg.dtim_period,\n'
+                '\t\t\t    arg.channel.max_power, arg.channel.max_reg_power, arg.channel.max_antenna_gain);\n'
+                '\t}\n'
+            )
+            am_text = am_text.replace(target_m, diag_m + target_m, 1)
+            ath_mac.write_text(am_text, encoding="utf-8")
+            print("[PASS] Added pchm30_vdev_quirk + vdev_start diagnostic to drivers/net/wireless/ath/ath10k/mac.c")
+
+    ath_wmi_tlv = kernel_dir / "drivers/net/wireless/ath/ath10k/wmi-tlv.c"
+    if ath_wmi_tlv.is_file():
+        wt_text = ath_wmi_tlv.read_text(encoding="utf-8")
+        if "pchm30_vdev_ext_tlv" not in wt_text:
+            target_wt0 = (
+                "static struct sk_buff *\n"
+                "ath10k_wmi_tlv_op_gen_vdev_start(struct ath10k *ar,\n"
+                "\t\t\t\t const struct wmi_vdev_start_request_arg *arg,\n"
+                "\t\t\t\t bool restart)\n"
+                "{\n"
+                "\tstruct wmi_tlv_vdev_start_cmd *cmd;\n"
+            )
+            target_wt1 = (
+                "\tlen = (sizeof(*tlv) + sizeof(*cmd)) +\n"
+                "\t      (sizeof(*tlv) + sizeof(*ch)) +\n"
+                "\t      (sizeof(*tlv) + 0);\n"
+            )
+            target_wt2 = (
+                "\ttlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_VDEV_START_REQUEST_CMD);\n"
+                "\ttlv->len = __cpu_to_le16(sizeof(*cmd));\n"
+            )
+            target_wt3 = "\tptr += sizeof(*tlv);\n\tptr += sizeof(*cmd);\n"
+            if target_wt0 in wt_text and target_wt1 in wt_text and target_wt2 in wt_text and target_wt3 in wt_text:
+                rep_wt0 = (
+                    "extern unsigned int ath10k_pchm30_vdev_quirk;\n"
+                    + target_wt0
+                    + "\tsize_t ext_cmd_pad = (ath10k_pchm30_vdev_quirk & 4) ? 20 : 0;\n"
                 )
-                am_text = am_text.replace(target_m, diag_m + target_m, 1)
-                ath_mac.write_text(am_text, encoding="utf-8")
-                print("[PASS] Added vdev_start diagnostic print to drivers/net/wireless/ath/ath10k/mac.c")
+                rep_wt1 = (
+                    "\t/* pchm30_vdev_ext_tlv */\n"
+                    "\tlen = (sizeof(*tlv) + sizeof(*cmd) + ext_cmd_pad) +\n"
+                    "\t      (sizeof(*tlv) + sizeof(*ch)) +\n"
+                    "\t      (sizeof(*tlv) + 0);\n"
+                )
+                rep_wt2 = (
+                    "\ttlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_VDEV_START_REQUEST_CMD);\n"
+                    "\ttlv->len = __cpu_to_le16(sizeof(*cmd) + ext_cmd_pad);\n"
+                )
+                rep_wt3 = (
+                    "\tif (ext_cmd_pad >= 8) {\n"
+                    "\t\t__le32 *ext = (__le32 *)((u8 *)cmd + sizeof(*cmd));\n"
+                    "\t\text[0] = __cpu_to_le32(1);\n"
+                    "\t\text[1] = __cpu_to_le32(1);\n"
+                    "\t}\n"
+                    "\tptr += sizeof(*tlv);\n\tptr += sizeof(*cmd) + ext_cmd_pad;\n"
+                )
+                wt_text = wt_text.replace(target_wt0, rep_wt0, 1)
+                wt_text = wt_text.replace(target_wt1, rep_wt1, 1)
+                wt_text = wt_text.replace(target_wt2, rep_wt2, 1)
+                wt_text = wt_text.replace(target_wt3, rep_wt3, 1)
+                ath_wmi_tlv.write_text(wt_text, encoding="utf-8")
+                print("[PASS] Added optional WLAN.HL.3.x extended vdev_start TLV to drivers/net/wireless/ath/ath10k/wmi-tlv.c")
 
     ath_wmi = kernel_dir / "drivers/net/wireless/ath/ath10k/wmi.c"
     if ath_wmi.is_file():
@@ -345,8 +434,18 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                     '\tif (WARN_ON_ONCE(status)) {\n'
                 )
                 aw_text = aw_text.replace(target_w, diag_w, 1)
-                ath_wmi.write_text(aw_text, encoding="utf-8")
-                print("[PASS] Added vdev_start_resp diagnostic print to drivers/net/wireless/ath/ath10k/wmi.c")
+            target_dbg = '\ttrace_ath10k_wmi_dbglog(ar, skb->data, skb->len);\n'
+            if target_dbg in aw_text:
+                diag_dbg = (
+                    '\t{\n'
+                    '\t\textern unsigned int ath10k_pchm30_vdev_quirk;\n'
+                    '\t\tif (ath10k_pchm30_vdev_quirk & 16)\n'
+                    '\t\t\tath10k_info(ar, "fw_dbglog len=%u %*ph\\n", skb->len, min_t(int, skb->len, 48), skb->data);\n'
+                    '\t}\n'
+                )
+                aw_text = aw_text.replace(target_dbg, diag_dbg + target_dbg, 1)
+            ath_wmi.write_text(aw_text, encoding="utf-8")
+            print("[PASS] Added vdev_start_resp + fw_dbglog diagnostic print to drivers/net/wireless/ath/ath10k/wmi.c")
 
     # 5. Guard SM6125 OSM LUT row 0 (300MHz GPLL0/2) against 0 kHz -> unblocks Gold cluster CPU4..7 policy4!
     cpufreq_c = kernel_dir / "drivers/cpufreq/qcom-cpufreq-hw.c"

@@ -311,6 +311,20 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             nl80211_c.write_text(nl_text, encoding="utf-8")
             print("[PASS] Patched net/wireless/nl80211.c to strip unsupported NL80211_SCAN_FLAG_RANDOM_ADDR gracefully")
 
+    # 4d2. Increase mac80211 IEEE80211_AUTH_MAX_TRIES from 3 to 8 (zero header/Kconfig churn!)
+    #      Dual-band routers with 2.4GHz->5GHz Band Steering (e.g. CMCC routers) intentionally drop the first
+    #      3 Auth frames on 2.4GHz and accept on try 4+; stock qcacld-3.0 retries 5-6x while mainline stops at 3.
+    mlme_c = kernel_dir / "net/mac80211/mlme.c"
+    if mlme_c.is_file():
+        mlme_text = mlme_c.read_text(encoding="utf-8")
+        target_auth = "#define IEEE80211_AUTH_MAX_TRIES\t3\n"
+        if target_auth in mlme_text:
+            mlme_c.write_text(
+                mlme_text.replace(target_auth, "#define IEEE80211_AUTH_MAX_TRIES\t8\n", 1),
+                encoding="utf-8",
+            )
+            print("[PASS] Bumped IEEE80211_AUTH_MAX_TRIES 3 -> 8 in net/mac80211/mlme.c for 2.4GHz band-steering routers")
+
     # 4e. WCN3990 WLAN.HL.3.0.2 STA vdev_start fix (matches qcacld-3.0 order: WMI_PEER_CREATE(bssid) before WMI_VDEV_START,
     #     plus P2P_DEVICE as WMI_VDEV_TYPE_AP to avoid firmware's "STA + STA not supported" rejection; zero header/Kconfig churn!)
     ath_mac = kernel_dir / "drivers/net/wireless/ath/ath10k/mac.c"

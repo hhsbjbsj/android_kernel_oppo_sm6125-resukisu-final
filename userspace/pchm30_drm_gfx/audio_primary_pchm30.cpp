@@ -694,7 +694,7 @@ static int adev_open_output_stream(struct audio_hw_device* dev,
                                    struct audio_stream_out** stream_out,
                                    const char*) {
     auto* adev = reinterpret_cast<struct pchm30_audio_device*>(dev);
-    auto* out = static_cast<struct pchm30_stream_out*>(calloc(1, sizeof(*out)));
+    auto* out = static_cast<struct pchm30_stream_out*>(calloc(1, sizeof(struct pchm30_stream_out)));
     if (!out) return -ENOMEM;
 
     pthread_mutex_init(&out->lock, nullptr);
@@ -779,7 +779,7 @@ static int adev_open_input_stream(struct audio_hw_device* dev,
                                   const char*,
                                   audio_source_t) {
     auto* adev = reinterpret_cast<struct pchm30_audio_device*>(dev);
-    auto* in = static_cast<struct pchm30_stream_in*>(calloc(1, sizeof(*in)));
+    auto* in = static_cast<struct pchm30_stream_in*>(calloc(1, sizeof(struct pchm30_stream_in)));
     if (!in) return -ENOMEM;
 
     pthread_mutex_init(&in->lock, nullptr);
@@ -856,7 +856,7 @@ static int adev_close(hw_device_t* device) {
 
 static int adev_open(const hw_module_t* module, const char* name, hw_device_t** device) {
     if (!name || strcmp(name, AUDIO_HARDWARE_INTERFACE) != 0) return -EINVAL;
-    auto* adev = static_cast<struct pchm30_audio_device*>(calloc(1, sizeof(*adev)));
+    auto* adev = static_cast<struct pchm30_audio_device*>(calloc(1, sizeof(struct pchm30_audio_device)));
     if (!adev) return -ENOMEM;
 
     pthread_mutex_init(&adev->lock, nullptr);

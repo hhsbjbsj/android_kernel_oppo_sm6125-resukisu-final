@@ -339,6 +339,33 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             pm8008_c.write_text(pm_text, encoding="utf-8")
             print("[PASS] Patched drivers/mfd/qcom-pm8008.c for IRQ-less regulator bring-up on PCHM30")
 
+    # 4c5. Log exact clock ID/freq/attr/root on q6afe_set_lpass_clock failure for zero-guesswork audio diagnostics
+    q6afe_c = kernel_dir / "sound/soc/qcom/qdsp6/q6afe.c"
+    if q6afe_c.is_file():
+        q6_text = q6afe_c.read_text(encoding="utf-8")
+        if "pchm30_q6afe_clk_log" not in q6_text:
+            target_q6 = (
+                "\treturn q6afe_set_param(afe, NULL, &cset, AFE_PARAM_ID_CLOCK_SET,\n"
+                "\t\t\t       AFE_MODULE_CLOCK_SET, sizeof(cset),\n"
+                "\t\t\t       AFE_CLK_TOKEN);"
+            )
+            if target_q6 in q6_text:
+                rep_q6 = (
+                    "\t/* pchm30_q6afe_clk_log */\n"
+                    "\t{\n"
+                    "\t\tint ret = q6afe_set_param(afe, NULL, &cset, AFE_PARAM_ID_CLOCK_SET,\n"
+                    "\t\t\t\t\t  AFE_MODULE_CLOCK_SET, sizeof(cset),\n"
+                    "\t\t\t\t\t  AFE_CLK_TOKEN);\n"
+                    "\t\tif (ret)\n"
+                    '\t\t\tdev_err(dev, "set_lpass_clock id=0x%x freq=%u attr=%d root=%d ret=%d\\n",\n'
+                    "\t\t\t\tclk_id, freq, attri, clk_root, ret);\n"
+                    "\t\treturn ret;\n"
+                    "\t}"
+                )
+                q6_text = q6_text.replace(target_q6, rep_q6, 1)
+                q6afe_c.write_text(q6_text, encoding="utf-8")
+                print("[PASS] Patched sound/soc/qcom/qdsp6/q6afe.c with clock failure diagnostic log")
+
     # 4d. Allow Android 17 wificond NL80211_CMD_TRIGGER_SCAN on WCN3990 ath10k_snoc:
     #     gracefully strip NL80211_SCAN_FLAG_RANDOM_ADDR when wiphy lacks random-MAC scan feature instead of -EOPNOTSUPP (95)!
     nl80211_c = kernel_dir / "net/wireless/nl80211.c"

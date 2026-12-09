@@ -1168,7 +1168,7 @@
 		vamacro: codec@a4a0000 {
 			compatible = "qcom,sm8250-lpass-va-macro";
 			reg = <0x0a4a0000 0x1000>;
-			clocks = <&q6afecc LPASS_CLK_ID_VA_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+			clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
 			clock-names = "mclk";
 			qcom,dmic-sample-rate = <2400000>;
 			#clock-cells = <0>;
@@ -1181,8 +1181,8 @@
 			reg = <0x0a440000 0x1000>;
 			pinctrl-names = "default";
 			pinctrl-0 = <&rx_swr_active>;
-			clocks = <&q6afecc LPASS_CLK_ID_RX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
-				 <&q6afecc LPASS_CLK_ID_RX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+			clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+				 <&q6afecc LPASS_CLK_ID_TX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
 				 <&vamacro>;
 			clock-names = "mclk", "npl", "fsgen";
 			#clock-cells = <0>;

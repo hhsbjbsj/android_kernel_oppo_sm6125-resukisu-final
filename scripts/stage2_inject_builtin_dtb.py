@@ -305,6 +305,40 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             )
         print("[PASS] Staged drivers/leds/vibrator-oppo-pmi632-ldo.c (built-in via CONFIG_LEDS_CLASS=y)")
 
+    # 4c3. Stage Awinic AW87339 stereo PA ASoC aux-codec driver (built-in via CONFIG_SND_SOC_WCD937X_SDW=y)
+    aw_src = repo_root / "kernel/drivers/aw87339-oppo-pa.c"
+    if aw_src.is_file():
+        codecs_dir = kernel_dir / "sound/soc/codecs"
+        shutil.copy2(aw_src, codecs_dir / "aw87339-oppo-pa.c")
+        cmk = codecs_dir / "Makefile"
+        cmk_text = cmk.read_text(encoding="utf-8")
+        if "aw87339-oppo-pa.o" not in cmk_text:
+            cmk.write_text(
+                cmk_text.rstrip() + "\nobj-$(CONFIG_SND_SOC_WCD937X_SDW) += aw87339-oppo-pa.o\n",
+                encoding="utf-8",
+            )
+        print("[PASS] Staged sound/soc/codecs/aw87339-oppo-pa.c (built-in via CONFIG_SND_SOC_WCD937X_SDW=y)")
+
+    # 4c4. Allow PM8008 camera PMIC to probe regulators cleanly when no TLMM IRQ is wired (client->irq <= 0)
+    pm8008_c = kernel_dir / "drivers/mfd/qcom-pm8008.c"
+    if pm8008_c.is_file():
+        pm_text = pm8008_c.read_text(encoding="utf-8")
+        if "pchm30_no_irq" not in pm_text:
+            target_pm = "\tusleep_range(1000, 2000);\n\n\tname = devm_kasprintf(dev, GFP_KERNEL"
+            if target_pm not in pm_text:
+                raise SystemExit("[FATAL] Could not locate post-reset block in drivers/mfd/qcom-pm8008.c")
+            rep_pm = (
+                "\tusleep_range(1000, 2000);\n\n"
+                "\t/* pchm30_no_irq: OPPO PCHM30 wires no TLMM IRQ to PM8008; register LDO regulators directly */\n"
+                "\tif (client->irq <= 0)\n"
+                "\t\treturn devm_mfd_add_devices(dev, PLATFORM_DEVID_AUTO,\n"
+                "\t\t\t\t\t    pm8008_cells, 1, NULL, 0, NULL);\n\n"
+                "\tname = devm_kasprintf(dev, GFP_KERNEL"
+            )
+            pm_text = pm_text.replace(target_pm, rep_pm, 1)
+            pm8008_c.write_text(pm_text, encoding="utf-8")
+            print("[PASS] Patched drivers/mfd/qcom-pm8008.c for IRQ-less regulator bring-up on PCHM30")
+
     # 4d. Allow Android 17 wificond NL80211_CMD_TRIGGER_SCAN on WCN3990 ath10k_snoc:
     #     gracefully strip NL80211_SCAN_FLAG_RANDOM_ADDR when wiphy lacks random-MAC scan feature instead of -EOPNOTSUPP (95)!
     nl80211_c = kernel_dir / "net/wireless/nl80211.c"

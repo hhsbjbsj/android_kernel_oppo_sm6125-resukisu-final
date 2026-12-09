@@ -19,6 +19,9 @@
 #include <dt-bindings/input/input.h>
 #include <dt-bindings/input/gpio-keys.h>
 #include <dt-bindings/pinctrl/qcom,pmic-gpio.h>
+#include <dt-bindings/soc/qcom,apr.h>
+#include <dt-bindings/sound/qcom,q6afe.h>
+#include <dt-bindings/sound/qcom,q6asm.h>
 #include "sm6125.dtsi"
 #include "pm6125.dtsi"
 #include "pmi632.dtsi"
@@ -163,6 +166,127 @@
 			no-map;
 			qcom,client-id = <1>;
 			qcom,vmid = <15>;
+		};
+	};
+
+	vreg_vph_pwr: regulator-vph-pwr {
+		compatible = "regulator-fixed";
+		regulator-name = "vph_pwr";
+		regulator-min-microvolt = <3700000>;
+		regulator-max-microvolt = <3700000>;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	wcd937x: audio-codec {
+		compatible = "qcom,wcd9370-codec";
+		pinctrl-names = "default";
+		pinctrl-0 = <&wcd937x_reset_active>;
+		reset-gpios = <&tlmm 120 GPIO_ACTIVE_LOW>;
+		vdd-buck-supply = <&vreg_l14a>;
+		vdd-rxtx-supply = <&vreg_l9a>;
+		vdd-px-supply = <&vreg_l9a>;
+		vdd-mic-bias-supply = <&vreg_vph_pwr>;
+		qcom,micbias1-microvolt = <1800000>;
+		qcom,micbias2-microvolt = <2700000>;
+		qcom,micbias3-microvolt = <1800000>;
+		qcom,rx-device = <&wcd937x_rx>;
+		qcom,tx-device = <&wcd937x_tx>;
+		#sound-dai-cells = <1>;
+	};
+
+	sound: sound {
+		compatible = "qcom,sm8250-sndcard";
+		model = "OPPO-A11x-PCHM30";
+		aux-devs = <&aw87339_rcv>, <&aw87339_spk>;
+		widgets =
+			"Speaker", "Top Speaker",
+			"Speaker", "Bottom Speaker",
+			"Headphone", "Headphone Jack",
+			"Microphone", "Mic Jack",
+			"Microphone", "Main Mic",
+			"Microphone", "Sub Mic";
+		audio-routing =
+			"Top Speaker", "SpkrTop OUT",
+			"SpkrTop IN", "EAR",
+			"Bottom Speaker", "SpkrBot OUT",
+			"SpkrBot IN", "AUX",
+			"Headphone Jack", "HPHL",
+			"Headphone Jack", "HPHR",
+			"IN1_HPHL", "HPHL_OUT",
+			"IN2_HPHR", "HPHR_OUT",
+			"IN3_AUX", "AUX_OUT",
+			"AMIC1", "MIC BIAS1",
+			"MIC BIAS1", "Main Mic",
+			"AMIC2", "MIC BIAS2",
+			"MIC BIAS2", "Mic Jack",
+			"AMIC3", "MIC BIAS3",
+			"MIC BIAS3", "Sub Mic",
+			"TX SWR_ADC0", "ADC1_OUTPUT",
+			"TX SWR_ADC1", "ADC2_OUTPUT",
+			"TX SWR_ADC2", "ADC3_OUTPUT",
+			"TX SWR_DMIC0", "DMIC1_OUTPUT",
+			"TX SWR_DMIC1", "DMIC2_OUTPUT",
+			"TX SWR_DMIC2", "DMIC3_OUTPUT";
+
+		mm1-dai-link {
+			link-name = "MultiMedia1";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA1>;
+			};
+		};
+
+		mm2-dai-link {
+			link-name = "MultiMedia2";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA2>;
+			};
+		};
+
+		mm3-dai-link {
+			link-name = "MultiMedia3";
+			cpu {
+				sound-dai = <&q6asmdai MSM_FRONTEND_DAI_MULTIMEDIA3>;
+			};
+		};
+
+		wcd-playback-dai-link {
+			link-name = "WCD Playback";
+			cpu {
+				sound-dai = <&q6afedai RX_CODEC_DMA_RX_0>;
+			};
+			codec {
+				sound-dai = <&wcd937x 0>, <&swr1 0>, <&rxmacro 0>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
+			};
+		};
+
+		wcd-capture-dai-link {
+			link-name = "WCD Capture";
+			cpu {
+				sound-dai = <&q6afedai TX_CODEC_DMA_TX_3>;
+			};
+			codec {
+				sound-dai = <&wcd937x 1>, <&swr2 0>, <&txmacro 0>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
+			};
+		};
+
+		va-dai-link {
+			link-name = "VA Capture";
+			cpu {
+				sound-dai = <&q6afedai VA_CODEC_DMA_TX_0>;
+			};
+			codec {
+				sound-dai = <&vamacro 0>;
+			};
+			platform {
+				sound-dai = <&q6routing>;
+			};
 		};
 	};
 };
@@ -424,6 +548,69 @@
 
 &i2c1 {
 	status = "okay";
+
+	pm8008: pmic@8 {
+		compatible = "qcom,pm8008";
+		reg = <0x8>;
+		reset-gpios = <&tlmm 49 GPIO_ACTIVE_LOW>;
+		vdd-l1-l2-supply = <&vreg_s6a>;
+		vdd-l3-l4-supply = <&vreg_vph_pwr>;
+		vdd-l5-supply = <&vreg_vph_pwr>;
+		vdd-l6-supply = <&vreg_vph_pwr>;
+		vdd-l7-supply = <&vreg_vph_pwr>;
+
+		regulators {
+			pm8008_l1: ldo1 {
+				regulator-name = "pm8008_l1";
+				regulator-min-microvolt = <1056000>;
+				regulator-max-microvolt = <1200000>;
+			};
+
+			pm8008_l2: ldo2 {
+				regulator-name = "pm8008_l2";
+				regulator-min-microvolt = <1056000>;
+				regulator-max-microvolt = <1200000>;
+			};
+
+			pm8008_l3: ldo3 {
+				regulator-name = "pm8008_l3";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			pm8008_l4: ldo4 {
+				regulator-name = "pm8008_l4";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			pm8008_l5: ldo5 {
+				regulator-name = "pm8008_l5";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			pm8008_l6: ldo6 {
+				regulator-name = "pm8008_l6";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <3000000>;
+			};
+
+			pm8008_l7: ldo7 {
+				regulator-name = "pm8008_l7";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <3000000>;
+			};
+		};
+	};
+
+	aw87339_rcv: audio-amp@58 {
+		compatible = "awinic,aw87339-pa";
+		reg = <0x58>;
+		reset-gpios = <&tlmm 113 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "SpkrTop";
+		oppo,pa-role = "rcv";
+	};
 };
 
 &spi2 {
@@ -446,6 +633,14 @@
 	/* Note: BOE NT36525B uses MIPI DCS 0x51 backlight (bl_ctrl_dcs) driving backlight IC PWM;
 	 * do NOT bind ti,lm3697 here since its probe pulls pmi632_gpios 6 LOW. */
 	status = "okay";
+
+	aw87339_spk: audio-amp@59 {
+		compatible = "awinic,aw87339-pa";
+		reg = <0x59>;
+		reset-gpios = <&tlmm 114 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "SpkrBot";
+		oppo,pa-role = "spk";
+	};
 };
 
 &sdhc_2 {
@@ -508,6 +703,27 @@
 		function = "cci_i2c";
 		drive-strength = <2>;
 		bias-pull-up;
+	};
+
+	rx_swr_active: rx-swr-active-state {
+		pins = "gpio110", "gpio111", "gpio112";
+		function = "swr_rx";
+		drive-strength = <10>;
+		bias-bus-hold;
+	};
+
+	tx_swr_active: tx-swr-active-state {
+		pins = "gpio106", "gpio107", "gpio108";
+		function = "swr_tx";
+		drive-strength = <10>;
+		bias-bus-hold;
+	};
+
+	wcd937x_reset_active: wcd937x-reset-active-state {
+		pins = "gpio120";
+		function = "gpio";
+		drive-strength = <16>;
+		bias-disable;
 	};
 };
 
@@ -688,6 +904,59 @@
 				label = "lpass";
 				qcom,remote-pid = <2>;
 				mboxes = <&apcs_glb 8>;
+
+				apr {
+					compatible = "qcom,apr-v2";
+					qcom,glink-channels = "apr_audio_svc";
+					qcom,domain = <APR_DOMAIN_ADSP>;
+					#address-cells = <1>;
+					#size-cells = <0>;
+
+					service@3 {
+						reg = <APR_SVC_ADSP_CORE>;
+						compatible = "qcom,q6core";
+					};
+
+					q6afe: service@4 {
+						compatible = "qcom,q6afe";
+						reg = <APR_SVC_AFE>;
+
+						q6afedai: dais {
+							compatible = "qcom,q6afe-dais";
+							#address-cells = <1>;
+							#size-cells = <0>;
+							#sound-dai-cells = <1>;
+						};
+
+						q6afecc: clock-controller {
+							compatible = "qcom,q6afe-clocks";
+							#clock-cells = <2>;
+						};
+					};
+
+					q6asm: service@7 {
+						compatible = "qcom,q6asm";
+						reg = <APR_SVC_ASM>;
+
+						q6asmdai: dais {
+							compatible = "qcom,q6asm-dais";
+							#address-cells = <1>;
+							#size-cells = <0>;
+							#sound-dai-cells = <1>;
+							iommus = <&apps_smmu 0x41 0x0>;
+						};
+					};
+
+					q6adm: service@8 {
+						compatible = "qcom,q6adm";
+						reg = <APR_SVC_ADM>;
+
+						q6routing: routing {
+							compatible = "qcom,q6adm-routing";
+							#sound-dai-cells = <0>;
+						};
+					};
+				};
 			};
 		};
 
@@ -877,6 +1146,109 @@
 				clock-frequency = <400000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
+			};
+		};
+
+		vamacro: codec@a4a0000 {
+			compatible = "qcom,sm8250-lpass-va-macro";
+			reg = <0x0a4a0000 0x1000>;
+			clocks = <&q6afecc LPASS_CLK_ID_VA_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+				 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+				 <&q6afecc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
+			clock-names = "mclk", "macro", "dcodec";
+			#clock-cells = <0>;
+			clock-output-names = "fsgen";
+			#sound-dai-cells = <1>;
+		};
+
+		rxmacro: codec@a440000 {
+			compatible = "qcom,sm8250-lpass-rx-macro";
+			reg = <0x0a440000 0x1000>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&rx_swr_active>;
+			clocks = <&q6afecc LPASS_CLK_ID_RX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+				 <&q6afecc LPASS_CLK_ID_RX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+				 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+				 <&q6afecc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+				 <&vamacro>;
+			clock-names = "mclk", "npl", "macro", "dcodec", "fsgen";
+			#clock-cells = <0>;
+			clock-output-names = "mclk";
+			#sound-dai-cells = <1>;
+		};
+
+		swr1: soundwire@a450000 {
+			compatible = "qcom,soundwire-v1.5.1";
+			reg = <0x0a450000 0x2000>;
+			interrupts = <GIC_SPI 188 IRQ_TYPE_LEVEL_HIGH>;
+			clocks = <&rxmacro>;
+			clock-names = "iface";
+			label = "RX";
+			qcom,din-ports = <0>;
+			qcom,dout-ports = <5>;
+			qcom,ports-sinterval-low =	/bits/ 8 <0x03 0x1f 0x1f 0x07 0x00>;
+			qcom,ports-offset1 =		/bits/ 8 <0x00 0x00 0x0b 0x01 0x00>;
+			qcom,ports-offset2 =		/bits/ 8 <0x00 0x00 0x0b 0x00 0x00>;
+			qcom,ports-hstart =		/bits/ 8 <0xff 0x03 0xff 0xff 0xff>;
+			qcom,ports-hstop =		/bits/ 8 <0xff 0x06 0xff 0xff 0xff>;
+			qcom,ports-word-length =	/bits/ 8 <0x01 0x07 0x04 0xff 0xff>;
+			qcom,ports-block-pack-mode =	/bits/ 8 <0xff 0x00 0x01 0xff 0xff>;
+			qcom,ports-lane-control =	/bits/ 8 <0x01 0x00 0x00 0x00 0x00>;
+			qcom,ports-block-group-count =	/bits/ 8 <0xff 0xff 0xff 0xff 0x00>;
+			#sound-dai-cells = <1>;
+			#address-cells = <2>;
+			#size-cells = <0>;
+
+			wcd937x_rx: codec@0,4 {
+				compatible = "sdw20217010a00";
+				reg = <0 4>;
+				qcom,rx-port-mapping = <1 2 3 4 5>;
+			};
+		};
+
+		txmacro: codec@a460000 {
+			compatible = "qcom,sm8250-lpass-tx-macro";
+			reg = <0x0a460000 0x1000>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&tx_swr_active>;
+			clocks = <&q6afecc LPASS_CLK_ID_TX_CORE_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+				 <&q6afecc LPASS_CLK_ID_TX_CORE_NPL_MCLK LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+				 <&q6afecc LPASS_HW_MACRO_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+				 <&q6afecc LPASS_HW_DCODEC_VOTE LPASS_CLK_ATTRIBUTE_COUPLE_NO>,
+				 <&vamacro>;
+			clock-names = "mclk", "npl", "macro", "dcodec", "fsgen";
+			#clock-cells = <0>;
+			clock-output-names = "mclk";
+			#sound-dai-cells = <1>;
+		};
+
+		swr2: soundwire@a470000 {
+			compatible = "qcom,soundwire-v1.5.1";
+			reg = <0x0a470000 0x2000>;
+			interrupts = <GIC_SPI 184 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "core";
+			clocks = <&txmacro>;
+			clock-names = "iface";
+			label = "TX";
+			qcom,din-ports = <5>;
+			qcom,dout-ports = <0>;
+			qcom,ports-sinterval-low =	/bits/ 8 <0xff 0x01 0x01 0x03 0x03>;
+			qcom,ports-offset1 =		/bits/ 8 <0xff 0x01 0x00 0x02 0x00>;
+			qcom,ports-offset2 =		/bits/ 8 <0xff 0x00 0x00 0x00 0x00>;
+			qcom,ports-block-pack-mode =	/bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
+			qcom,ports-hstart =		/bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
+			qcom,ports-hstop =		/bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
+			qcom,ports-word-length =	/bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
+			qcom,ports-block-group-count =	/bits/ 8 <0xff 0xff 0xff 0xff 0xff>;
+			qcom,ports-lane-control =	/bits/ 8 <0xff 0x00 0x01 0x00 0x01>;
+			#sound-dai-cells = <1>;
+			#address-cells = <2>;
+			#size-cells = <0>;
+
+			wcd937x_tx: codec@0,3 {
+				compatible = "sdw20217010a00";
+				reg = <0 3>;
+				qcom,tx-port-mapping = <2 3 4 5>;
 			};
 		};
 	};

@@ -377,6 +377,71 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             camss_c.write_text(cm_text, encoding="utf-8")
             print("[PASS] Patched drivers/media/platform/qcom/camss/camss.c to allocate ISPIF for CAMSS_660")
 
+    # 4c7. Fix upstream hi846.c power-on reset pulse/5ms timing & 4-lane default mode bug (640x480 has 0 4-lane regs!)
+    hi846_c = kernel_dir / "drivers/media/i2c/hi846.c"
+    if hi846_c.is_file():
+        h_text = hi846_c.read_text(encoding="utf-8")
+        if "pchm30_hi846_fix" not in h_text:
+            old_rst = '\thi846->rst_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);'
+            new_rst = '\t/* pchm30_hi846_fix: start with RESET asserted (physical LOW) */\n\thi846->rst_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);'
+            if old_rst not in h_text:
+                raise SystemExit("[FATAL] Could not locate rst_gpio init in drivers/media/i2c/hi846.c")
+            h_text = h_text.replace(old_rst, new_rst, 1)
+
+            old_pon = (
+                "static int hi846_power_on(struct hi846 *hi846)\n"
+                "{\n"
+                "\tint ret;\n\n"
+                "\tret = regulator_bulk_enable(HI846_NUM_SUPPLIES, hi846->supplies);\n"
+                "\tif (ret < 0)\n"
+                "\t\treturn ret;\n\n"
+                "\tret = clk_prepare_enable(hi846->clock);\n"
+                "\tif (ret < 0)\n"
+                "\t\tgoto err_reg;\n\n"
+                "\tif (hi846->shutdown_gpio)\n"
+                "\t\tgpiod_set_value_cansleep(hi846->shutdown_gpio, 0);\n\n"
+                "\t/* 30us = 2400 cycles at 80Mhz */\n"
+                "\tusleep_range(30, 60);\n"
+                "\tif (hi846->rst_gpio)\n"
+                "\t\tgpiod_set_value_cansleep(hi846->rst_gpio, 0);\n"
+                "\tusleep_range(30, 60);\n\n"
+                "\treturn 0;\n"
+            )
+            new_pon = (
+                "static int hi846_power_on(struct hi846 *hi846)\n"
+                "{\n"
+                "\tint ret;\n\n"
+                "\tif (hi846->rst_gpio) {\n"
+                "\t\tgpiod_set_value_cansleep(hi846->rst_gpio, 1);\n"
+                "\t\tusleep_range(1000, 2000);\n"
+                "\t}\n\n"
+                "\tret = regulator_bulk_enable(HI846_NUM_SUPPLIES, hi846->supplies);\n"
+                "\tif (ret < 0)\n"
+                "\t\treturn ret;\n\n"
+                "\tret = clk_prepare_enable(hi846->clock);\n"
+                "\tif (ret < 0)\n"
+                "\t\tgoto err_reg;\n\n"
+                "\tif (hi846->shutdown_gpio)\n"
+                "\t\tgpiod_set_value_cansleep(hi846->shutdown_gpio, 0);\n\n"
+                "\tusleep_range(1000, 2000);\n"
+                "\tif (hi846->rst_gpio)\n"
+                "\t\tgpiod_set_value_cansleep(hi846->rst_gpio, 0);\n"
+                "\tusleep_range(5000, 6000);\n\n"
+                "\treturn 0;\n"
+            )
+            if old_pon not in h_text:
+                raise SystemExit("[FATAL] Could not locate hi846_power_on() in drivers/media/i2c/hi846.c")
+            h_text = h_text.replace(old_pon, new_pon, 1)
+
+            old_mode = "\thi846->cur_mode = &supported_modes[0];"
+            new_mode = "\thi846->cur_mode = (hi846->nr_lanes == 4) ? &supported_modes[2] : &supported_modes[0];"
+            if old_mode not in h_text:
+                raise SystemExit("[FATAL] Could not locate cur_mode init in drivers/media/i2c/hi846.c")
+            h_text = h_text.replace(old_mode, new_mode, 1)
+
+            hi846_c.write_text(h_text, encoding="utf-8")
+            print("[PASS] Patched drivers/media/i2c/hi846.c (reset pulse + 5ms delay + 4-lane default 1632x1224 mode)")
+
     # 4d. Allow Android 17 wificond NL80211_CMD_TRIGGER_SCAN on WCN3990 ath10k_snoc:
     #     gracefully strip NL80211_SCAN_FLAG_RANDOM_ADDR when wiphy lacks random-MAC scan feature instead of -EOPNOTSUPP (95)!
     nl80211_c = kernel_dir / "net/wireless/nl80211.c"

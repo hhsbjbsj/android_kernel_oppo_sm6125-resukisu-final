@@ -333,7 +333,8 @@
 		compatible = "qcom,rpm-pm6125-regulators";
 
 		vreg_s6a: s6 {
-			regulator-min-microvolt = <936000>;
+			/* Feeds PM8008 LDO1/LDO2 (1.2V camera VDDD, 100mV dropout); must be >= 1.352V */
+			regulator-min-microvolt = <1352000>;
 			regulator-max-microvolt = <1422000>;
 		};
 
@@ -403,8 +404,10 @@
 		};
 
 		vreg_l12a: l12 {
+			/* Powers camera VIO (1.8V) + CCI I2C pull-ups; keep alive so CCI buses never float */
 			regulator-min-microvolt = <1800000>;
 			regulator-max-microvolt = <1996000>;
+			regulator-always-on;
 		};
 
 		vreg_l13a: l13 {
@@ -770,6 +773,7 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
+		output-low;
 	};
 };
 

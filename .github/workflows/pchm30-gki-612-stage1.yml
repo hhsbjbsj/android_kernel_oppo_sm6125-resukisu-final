@@ -6,7 +6,8 @@ on:
     branches:
       - 'pchm30-gki-6.12-*'
     paths-ignore:
-      - '.github/workflows/pchm30-stage5-*'
+      - '.github/workflows/pchm30-stage5*'
+      - 'scripts/build_stage5c_gfx_hal.sh'
       - 'tools/**'
       - 'userspace/**'
 

@@ -322,6 +322,12 @@ fetch_tar "https://android.googlesource.com/platform/external/tinyalsa/+archive/
   -llog -lm -o out/stage5c_gfx_hal/audio.primary.trinket.arm64.so
 "$STRIP" --strip-unneeded out/stage5c_gfx_hal/audio.primary.trinket.arm64.so
 
+echo "=== 8e. Building pchm30_cam_test (ARM64 Media Controller + V4L2 MPLANE RAW10 capture) ==="
+"$CXX64" -std=c++20 -O2 -Wall -Wextra -Wno-unused-parameter -static-libstdc++ \
+  userspace/pchm30_drm_gfx/pchm30_cam_test.cpp -lm \
+  -o out/stage5c_gfx_hal/pchm30_cam_test
+"$STRIP" out/stage5c_gfx_hal/pchm30_cam_test
+
 echo "=== 9. Verifying ELF dynamic dependencies ==="
 for f in out/stage5c_gfx_hal/mapper.pchm30.arm64.so \
          out/stage5c_gfx_hal/mapper.pchm30.arm32.so \

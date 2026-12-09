@@ -1128,6 +1128,9 @@ private:
             res.frameNumber = pr.frameNumber;
             res.fmqResultSize = 0;
             res.partialResult = 1;
+            res.inputBuffer.streamId = -1; // NO_STREAM (0 would dereference null inputStream in cameraserver!)
+            res.inputBuffer.bufferId = 0;
+            res.inputBuffer.status = aidl_dev::BufferStatus::OK;
             res.result = buildCaptureResultMeta(ts);
 
             for (auto& pb : pr.outputs) {
@@ -1165,6 +1168,9 @@ private:
             }
 
             if (cb_) {
+                if (pr.frameNumber < 5 || (pr.frameNumber % 60) == 0) {
+                    ALOGI("Delivered frame %d (outputs=%zu)", pr.frameNumber, res.outputBuffers.size());
+                }
                 std::vector<aidl_dev::CaptureResult> results;
                 results.push_back(std::move(res));
                 cb_->processCaptureResult(results);

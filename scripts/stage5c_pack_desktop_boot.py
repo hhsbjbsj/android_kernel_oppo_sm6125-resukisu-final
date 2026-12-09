@@ -229,6 +229,8 @@ SETUP_FW_EARLY_SH = """\
 #    so mapper.pchm30.so and Turnip vulkan.adreno.so appear natively in /vendor/lib[64]/hw/!
 mkdir -p /dev/ovl64/upper /dev/ovl64/work \
          /dev/ovl32/upper /dev/ovl32/work 2>/dev/null
+chmod 0755 /dev/ovl64 /dev/ovl64/upper /dev/ovl64/work \
+           /dev/ovl32 /dev/ovl32/upper /dev/ovl32/work 2>/dev/null
 if [ -f /dev/hal612/stage5c_mapper64.so ]; then
     cp /dev/hal612/stage5c_mapper64.so /dev/ovl64/upper/mapper.pchm30.so
     chmod 0755 /dev/ovl64/upper/mapper.pchm30.so
@@ -243,6 +245,7 @@ if [ -f /dev/hal612/stage5c_mapper32.so ]; then
 fi
 mount -t overlay overlay -o lowerdir=/vendor/lib64/hw,upperdir=/dev/ovl64/upper,workdir=/dev/ovl64/work /vendor/lib64/hw 2>/dev/kmsg
 mount -t overlay overlay -o lowerdir=/vendor/lib/hw,upperdir=/dev/ovl32/upper,workdir=/dev/ovl32/work /vendor/lib/hw 2>/dev/kmsg
+chmod 0755 /vendor/lib64/hw /vendor/lib/hw 2>/dev/null
 echo "[pchm30_setup_fw_early] overlay64/32 mounted: $(ls /vendor/lib64/hw/mapper.pchm30.so /vendor/lib64/hw/vulkan.adreno.so 2>&1)" > /dev/kmsg
 
 # 2. Stage GPU (a630_sqe.fw, a610_zap.*) & Touch (FW_NF_NT36525B_BOE.bin) firmware symlinks

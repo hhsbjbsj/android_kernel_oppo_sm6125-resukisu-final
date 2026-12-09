@@ -19,36 +19,36 @@ echo "=== Patching Mesa Turnip to advertise Vulkan 1.3 by default on Adreno 610 
 sed -i 's/pdevice->info->a6xx\.has_hw_multiview || TU_DEBUG(NOCONFORM)/true/g' /tmp/mesa/src/freedreno/vulkan/tu_device.cc
 grep -n -C 2 "props->apiVersion" /tmp/mesa/src/freedreno/vulkan/tu_device.cc || true
 
-echo "=== Patching Mesa u_gralloc_fallback.c to decode PCH3 Gralloc5 handles (RGB + YUV/NV12/YV12) ==="
+echo "=== Patching Mesa u_gralloc.c directly to decode PCH3 Gralloc5 handles (RGB + YUV/NV12/YV12) before qcom/fallback ==="
 python3 - <<'PYEOF'
-p = "/tmp/mesa/src/util/u_gralloc/u_gralloc_fallback.c"
+p = "/tmp/mesa/src/util/u_gralloc/u_gralloc.c"
 s = open(p).read()
-needle = "   if (hnd->handle->numFds == 0)\n      return -EINVAL;\n"
-patch = """   if (hnd->handle->numFds == 0)
-      return -EINVAL;
-
-   /* PCHM30 Gralloc5 ('PCH3') native_handle fast-path: exact fourcc + plane layout for RGB & YUV */
-   if (hnd->handle->numFds >= 1 && hnd->handle->numInts >= 25) {
+needle = "   ret = gralloc->ops.get_buffer_basic_info(gralloc, hnd, &info);\n"
+patch = """   /* PCHM30 Gralloc5 ('PCH3') native_handle fast-path: bypasses legacy qdgralloc & lock_ycbcr! */
+   if (hnd && hnd->handle && hnd->handle->numFds >= 1 && hnd->handle->numInts >= 25) {
       const uint32_t *ints = (const uint32_t *)&hnd->handle->data[hnd->handle->numFds];
       if (ints[2] == 0x50434833U && ints[3] == 1U) {
          uint32_t np = ints[18];
          if (np >= 1 && np <= 3) {
-            out->drm_fourcc = ints[9];
-            out->modifier = DRM_FORMAT_MOD_LINEAR;
-            out->num_planes = (int)np;
+            info.drm_fourcc = ints[9];
+            info.modifier = DRM_FORMAT_MOD_LINEAR;
+            info.num_planes = (int)np;
             for (uint32_t i = 0; i < np; i++) {
-               out->fds[i] = hnd->handle->data[0];
-               out->offsets[i] = (int)ints[19 + i];
-               out->strides[i] = (int)ints[22 + i];
+               info.fds[i] = hnd->handle->data[0];
+               info.offsets[i] = (int)ints[19 + i];
+               info.strides[i] = (int)ints[22 + i];
             }
+            *out = info;
             return 0;
          }
       }
    }
+
+   ret = gralloc->ops.get_buffer_basic_info(gralloc, hnd, &info);
 """
-assert needle in s, "needle not found in u_gralloc_fallback.c"
+assert needle in s, "needle not found in u_gralloc.c"
 open(p, "w").write(s.replace(needle, patch, 1))
-print("Patched u_gralloc_fallback.c cleanly!")
+print("Patched u_gralloc.c cleanly!")
 PYEOF
 
 echo "=== Building pchm30_vk_probe (ARM64) ==="

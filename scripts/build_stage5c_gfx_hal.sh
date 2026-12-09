@@ -30,6 +30,11 @@ STRIP="$TOOLCHAIN/llvm-strip"
 WORK="/tmp/stage5c_gfx_work"
 rm -rf "$WORK"
 mkdir -p "$WORK/aidl_root/android/hardware/common" \
+         "$WORK/aidl_root/android/hardware/common/fmq" \
+         "$WORK/aidl_root/android/hardware/camera/common" \
+         "$WORK/aidl_root/android/hardware/camera/metadata" \
+         "$WORK/aidl_root/android/hardware/camera/device" \
+         "$WORK/aidl_root/android/hardware/camera/provider" \
          "$WORK/aidl_root/android/hardware/drm" \
          "$WORK/aidl_root/android/hardware/graphics/common" \
          "$WORK/aidl_root/android/hardware/graphics/allocator" \
@@ -63,6 +68,11 @@ SYSHW="https://android.googlesource.com/platform/system/hardware/interfaces/+arc
 FW="https://android.googlesource.com/platform/frameworks/native/+archive/refs/heads/android16-release"
 
 fetch_tar "$HW/common/aidl/android/hardware/common.tar.gz" "$WORK/aidl_root/android/hardware/common"
+fetch_tar "$HW/common/fmq/aidl/android/hardware/common/fmq.tar.gz" "$WORK/aidl_root/android/hardware/common/fmq"
+fetch_tar "$HW/camera/common/aidl/android/hardware/camera/common.tar.gz" "$WORK/aidl_root/android/hardware/camera/common"
+fetch_tar "$HW/camera/metadata/aidl/android/hardware/camera/metadata.tar.gz" "$WORK/aidl_root/android/hardware/camera/metadata"
+fetch_tar "$HW/camera/device/aidl/android/hardware/camera/device.tar.gz" "$WORK/aidl_root/android/hardware/camera/device"
+fetch_tar "$HW/camera/provider/aidl/android/hardware/camera/provider.tar.gz" "$WORK/aidl_root/android/hardware/camera/provider"
 fetch_tar "$HW/drm/common/aidl/android/hardware/drm.tar.gz" "$WORK/aidl_root/android/hardware/drm"
 fetch_tar "$HW/graphics/common/aidl/android/hardware/graphics/common.tar.gz" "$WORK/aidl_root/android/hardware/graphics/common"
 fetch_tar "$HW/graphics/allocator/aidl/android/hardware/graphics/allocator.tar.gz" "$WORK/aidl_root/android/hardware/graphics/allocator"
@@ -116,6 +126,9 @@ run_aidl_pkg() {
 }
 
 run_aidl_pkg "$WORK/aidl_root/android/hardware/common" 2
+run_aidl_pkg "$WORK/aidl_root/android/hardware/common/fmq" 1
+run_aidl_pkg "$WORK/aidl_root/android/hardware/camera/common" 1
+run_aidl_pkg "$WORK/aidl_root/android/hardware/camera/metadata" 3
 "$AIDL" --lang=ndk --stability=vintf --structured --min_sdk_version="$API" \
   --version=1 \
   -h "$WORK/aidl_gen/include" \
@@ -124,6 +137,8 @@ run_aidl_pkg "$WORK/aidl_root/android/hardware/common" 2
   "$WORK/aidl_root/android/hardware/drm/HdcpLevel.aidl" \
   "$WORK/aidl_root/android/hardware/drm/HdcpLevels.aidl"
 run_aidl_pkg "$WORK/aidl_root/android/hardware/graphics/common" 6
+run_aidl_pkg "$WORK/aidl_root/android/hardware/camera/device" 3
+run_aidl_pkg "$WORK/aidl_root/android/hardware/camera/provider" 3
 run_aidl_pkg "$WORK/aidl_root/android/hardware/graphics/allocator" 2
 run_aidl_pkg "$WORK/aidl_root/android/hardware/graphics/composer3" 4
 run_aidl_pkg "$WORK/aidl_root/android/media/audio/common" 4
@@ -327,6 +342,54 @@ echo "=== 8e. Building pchm30_cam_test (ARM64 Media Controller + V4L2 MPLANE RAW
   userspace/pchm30_drm_gfx/pchm30_cam_test.cpp -lm \
   -o out/stage5c_gfx_hal/pchm30_cam_test
 "$STRIP" out/stage5c_gfx_hal/pchm30_cam_test
+
+echo "=== 8f. Building pchm30_cam_provider (ARM64 AIDL ICameraProvider V3 + SoftISP + JPEG) ==="
+mkdir -p "$WORK/cam_meta" "$WORK/cam_inc/cutils" "$WORK/cam_inc/log" "$WORK/cam_inc/stb"
+fetch_tar "https://android.googlesource.com/platform/system/media/+archive/refs/heads/android16-release/camera.tar.gz" "$WORK/cam_meta"
+curl -fsSL --retry 5 --retry-all-errors \
+  "https://raw.githubusercontent.com/nothings/stb/master/stb_image_write.h" \
+  -o "$WORK/cam_inc/stb/stb_image_write.h"
+cat > "$WORK/cam_inc/cutils/compiler.h" <<'EOF'
+#pragma once
+#ifndef ANDROID_API
+#define ANDROID_API __attribute__((visibility("default")))
+#endif
+EOF
+cat > "$WORK/cam_inc/log/log.h" <<'EOF'
+#pragma once
+#include <android/log.h>
+#ifndef LOG_TAG
+#define LOG_TAG "camera_metadata"
+#endif
+#ifndef ALOGE
+#define ALOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#endif
+#ifndef ALOGW
+#define ALOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
+#endif
+#ifndef ALOGI
+#define ALOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
+#endif
+#ifndef ALOGV
+#define ALOGV(...) ((void)0)
+#endif
+#ifndef ALOGD
+#define ALOGD(...) ((void)0)
+#endif
+#ifndef android_errorWriteLog
+#define android_errorWriteLog(tag, subtag) ((void)0)
+#endif
+EOF
+"$CC64" -O2 -fPIC -Wno-unused-parameter -Wno-sign-compare \
+  -I"$WORK/cam_meta/include" -I"$WORK/cam_meta/src" -I"$WORK/cam_inc" \
+  -c "$WORK/cam_meta/src/camera_metadata.c" -o "$WORK/camera_metadata.o"
+"$CXX64" "${COMMON_FLAGS[@]}" "${COMMON_INC[@]}" \
+  -I"$WORK/cam_meta/include" -I"$WORK/cam_inc" -I"$WORK/cam_inc/stb" \
+  -Wno-missing-field-initializers -static-libstdc++ \
+  userspace/pchm30_drm_gfx/cam_provider_service.cpp "$WORK/camera_metadata.o" "$WORK/libaidl_gfx.a" \
+  -L"$WORK/stub_lib" -lbinder_ndk -llog -lm \
+  -o out/stage5c_gfx_hal/pchm30_cam_provider
+"$STRIP" out/stage5c_gfx_hal/pchm30_cam_provider
 
 echo "=== 9. Verifying ELF dynamic dependencies ==="
 for f in out/stage5c_gfx_hal/mapper.pchm30.arm64.so \

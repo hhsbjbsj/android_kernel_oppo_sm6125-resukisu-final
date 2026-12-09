@@ -219,6 +219,48 @@ static void fix_odm_vintf_manifest(void) {
     }
 }
 
+static void mount_overlay_hw(const char *target, const char *tag,
+                             const char *mapper_src, const char *vulkan_src) {
+    struct stat st;
+    if (stat(target, &st) != 0) {
+        klog("skip overlay %s (target missing)", target);
+        return;
+    }
+    int has_mapper = (mapper_src && stat(mapper_src, &st) == 0);
+    int has_vulkan = (vulkan_src && stat(vulkan_src, &st) == 0);
+    if (!has_mapper && !has_vulkan) {
+        return;
+    }
+
+    char base[256], upper[256], work[256], opts[768], dst[512];
+    snprintf(base, sizeof(base), "/system/debug_ramdisk/ovl_%s", tag);
+    snprintf(upper, sizeof(upper), "%s/upper", base);
+    snprintf(work, sizeof(work), "%s/work", base);
+    mkdir(base, 0755);
+    mkdir(upper, 0755);
+    mkdir(work, 0755);
+
+    if (has_mapper) {
+        snprintf(dst, sizeof(dst), "%s/mapper.pchm30.so", upper);
+        if (copy_file(mapper_src, dst, 0755) == 0) {
+            klog("staged %s -> %s", mapper_src, dst);
+        }
+    }
+    if (has_vulkan) {
+        snprintf(dst, sizeof(dst), "%s/vulkan.adreno.so", upper);
+        if (copy_file(vulkan_src, dst, 0755) == 0) {
+            klog("staged %s -> %s", vulkan_src, dst);
+        }
+    }
+
+    snprintf(opts, sizeof(opts), "lowerdir=%s,upperdir=%s,workdir=%s", target, upper, work);
+    if (mount("overlay", target, "overlay", 0, opts) != 0) {
+        klog("OVERLAY FAILED %s: errno=%d", target, errno);
+    } else {
+        klog("OVERLAY OK %s (mapper=%d vulkan=%d)", target, has_mapper, has_vulkan);
+    }
+}
+
 static void apply_bind_manifest(const char *manifest_path) {
     FILE *f = fopen(manifest_path, "r");
     if (!f) {
@@ -313,12 +355,18 @@ int main(void) {
         klog("WARN: mount /system/mnt/vendor/opporeserve tmpfs failed: %d", errno);
 
     // Stage RAM-only HAL overlay into exec-enabled tmpfs at /system/debug_ramdisk
-    if (mount("tmpfs", "/system/debug_ramdisk", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=64M") != 0) {
+    if (mount("tmpfs", "/system/debug_ramdisk", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=160M") != 0) {
         klog("FATAL: mount /system/debug_ramdisk tmpfs failed: %d", errno);
     } else {
-        klog("mounted exec-enabled tmpfs on /system/debug_ramdisk");
+        klog("mounted exec-enabled tmpfs on /system/debug_ramdisk (160M)");
         copy_dir_recursive("/hal612", "/system/debug_ramdisk/hal612");
         fix_odm_vintf_manifest();
+        mount_overlay_hw("/system/vendor/lib64/hw", "vlib64_hw",
+                         "/system/debug_ramdisk/hal612/mapper.pchm30.arm64.so",
+                         "/system/debug_ramdisk/hal612/vulkan.adreno.arm64.so");
+        mount_overlay_hw("/system/vendor/lib/hw", "vlib32_hw",
+                         "/system/debug_ramdisk/hal612/mapper.pchm30.arm32.so",
+                         "/system/debug_ramdisk/hal612/vulkan.adreno.arm32.so");
         apply_bind_manifest("/system/debug_ramdisk/hal612/bind_mounts.txt");
     }
 

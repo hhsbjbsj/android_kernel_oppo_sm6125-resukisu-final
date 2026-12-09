@@ -1,0 +1,466 @@
+#!/usr/bin/env python3
+"""Stage 5C non-destructive Android 17 + Linux 6.12 60Hz Desktop RAM-only boot.img repacker.
+
+Stacks on top of Stage 5B's deterministic RAM-only first-stage init:
+  - Pure-software Android 17 KeyMint V5 HAL (pchm30_soft_keymint)
+  - Open-source Mesa Turnip Adreno 610 Vulkan driver (ARM64 + ARM32, Freedreno MSM KMD)
+  - Built-in Android 17 ANGLE (GLES over Turnip Vulkan) + Skia Vulkan RenderEngine/HWUI
+  - Open-source DRM/MSM Gralloc5 (IAllocator V2 + stable-C AIMapper V5 ARM64+ARM32)
+  - Open-source DRM Atomic KMS HWComposer3 (IComposer3 V4 on /dev/dri/card1 720x1600@60Hz + DCS backlight)
+  - Safe RAM-only QCOM daemons (pd-mapper + tqftpserv + rmtfs -r -> WCN3990 Wi-Fi wlan0 + 3 DSPs + NT36525B touch)
+
+ZERO partition writes! User's real /data, /metadata, /cache, /persist, /opporeserve2,
+modemst1, modemst2 are NEVER mounted read-write or modified. Strictly for `fastboot boot`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import re
+import struct
+from pathlib import Path
+
+
+def align_page(n: int, page: int) -> int:
+    return ((n + page - 1) // page) * page
+
+
+def pad_page(b: bytes, page: int) -> bytes:
+    rem = len(b) % page
+    return b if rem == 0 else b + b"\x00" * (page - rem)
+
+
+def build_cpio_newc(entries: list[tuple[dict, bytes]]) -> bytes:
+    out = bytearray()
+    next_ino = 100
+    for meta, data in entries:
+        name_b = meta["name"].encode("utf-8") + b"\x00"
+        ino = next_ino
+        next_ino += 1
+        mode = meta["mode"]
+        uid = meta.get("uid", 0)
+        gid = meta.get("gid", 0)
+        nlink = meta.get("nlink", 2 if (mode & 0o170000) == 0o040000 else 1)
+        hdr = (
+            "070701"
+            f"{ino:08x}{mode:08x}{uid:08x}{gid:08x}{nlink:08x}{0:08x}"
+            f"{len(data):08x}{0:08x}{0:08x}{0:08x}{0:08x}{len(name_b):08x}{0:08x}"
+        ).encode("ascii")
+        out.extend(hdr)
+        out.extend(name_b)
+        while len(out) % 4:
+            out.append(0)
+        out.extend(data)
+        while len(out) % 4:
+            out.append(0)
+    trailer = b"TRAILER!!!\x00"
+    hdr = (
+        "070701"
+        f"{0:08x}{0:08x}{0:08x}{0:08x}{1:08x}{0:08x}"
+        f"{0:08x}{0:08x}{0:08x}{0:08x}{0:08x}{len(trailer):08x}{0:08x}"
+    ).encode("ascii")
+    out.extend(hdr)
+    out.extend(trailer)
+    while len(out) % 4:
+        out.append(0)
+    return bytes(out)
+
+
+def patch_vendor_manifest(xml_text: str) -> bytes:
+    def strip_hal(match: re.Match[str]) -> str:
+        block = match.group(0)
+        if "android.hardware.keymaster" in block or "android.hardware.gatekeeper" in block:
+            return ""
+        return block
+
+    patched = re.sub(r"\s*<hal\b[^>]*>.*?</hal>", strip_hal, xml_text, flags=re.S)
+    keymint_hals = """
+    <hal format="aidl">
+        <name>android.hardware.security.keymint</name>
+        <version>5</version>
+        <interface>
+            <name>IKeyMintDevice</name>
+            <instance>default</instance>
+        </interface>
+        <interface>
+            <name>IRemotelyProvisionedComponent</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.security.secureclock</name>
+        <version>1</version>
+        <interface>
+            <name>ISecureClock</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.security.sharedsecret</name>
+        <version>1</version>
+        <interface>
+            <name>ISharedSecret</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+"""
+    if "</manifest>" not in patched:
+        raise SystemExit("[FATAL] </manifest> not found in vendor manifest")
+    return patched.replace("</manifest>", keymint_hals + "</manifest>", 1).encode("utf-8")
+
+
+MAPPER5_MANIFEST = """\
+<manifest version="1.0" type="device">
+    <hal format="native">
+        <name>mapper</name>
+        <version>5.0</version>
+        <interface>
+            <instance>pchm30</instance>
+        </interface>
+    </hal>
+</manifest>
+""".encode("utf-8")
+
+ALLOCATOR2_MANIFEST = """\
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.graphics.allocator</name>
+        <version>2</version>
+        <interface>
+            <name>IAllocator</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+</manifest>
+""".encode("utf-8")
+
+COMPOSER3_MANIFEST = """\
+<manifest version="1.0" type="device">
+    <hal format="aidl">
+        <name>android.hardware.graphics.composer3</name>
+        <version>4</version>
+        <interface>
+            <name>IComposer</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+</manifest>
+""".encode("utf-8")
+
+
+SAFE_RAM_FSTAB = """\
+# PCHM30 Linux 6.12 Stage 5C SAFE RAM-ONLY fstab.qcom
+# User's real /data, /metadata, /cache, /persist, /opporeserve2 partitions are NEVER mounted!
+#<src>                                                 <mnt_point>               <type>  <mnt_flags and options>                                            <fs_mgr_flags>
+/dev/block/platform/soc/4804000.ufshc/by-name/modem    /vendor/firmware_mnt      vfat    ro,shortname=lower,uid=0,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0 wait
+/dev/block/platform/soc/4804000.ufshc/by-name/dsp      /vendor/dsp               ext4    ro,nosuid,nodev,barrier=1                                          wait
+/dev/block/platform/soc/4804000.ufshc/by-name/bluetooth /vendor/bt_firmware      vfat    ro,shortname=lower,uid=1002,gid=3002,dmask=227,fmask=337,context=u:object_r:bt_firmware_file:s0 wait
+/dev/block/zram0                                       none                      swap    defaults                                                           zramsize=1073741824
+""".encode("utf-8")
+
+
+STAGE5C_RC = """\
+# PCHM30 Linux 6.12 Stage 5C RAM-only KeyMint V5 + Open-Source Graphics Stack + USB ADB + Wi-Fi/Touch
+# Bind-mounted over /system/etc/init/drmserver.rc so it runs in full system init context!
+on early-init
+    setprop sys.usb.controller 4e00000.dwc3
+    # Route SurfaceFlinger RenderEngine & HWUI to Mesa Turnip Vulkan (Adreno 610)
+    # and all OpenGL ES apps to built-in Android 17 ANGLE (over Turnip Vulkan)
+    setprop debug.renderengine.backend skiavkthreaded
+    setprop persist.graphics.egl angle
+    setprop debug.hwui.renderer skiavk
+    setprop ro.hwui.use_vulkan true
+    setprop debug.sf.disable_backpressure 1
+    setprop debug.sf.latch_unsignaled 1
+    setprop ro.surface_flinger.use_color_management false
+
+on init
+    exec - root root -- /system/bin/sh /debug_ramdisk/hal612/setup_fw_early.sh
+    start keymaster-4-0
+    start pchm30_drm_allocator
+    start pchm30_drm_hwc3
+
+on post-fs
+    start pchm30_qcom_daemons
+
+on property:sys.usb.configfs=1
+    setprop sys.usb.controller 4e00000.dwc3
+    setprop persist.sys.usb.config adb
+    setprop sys.usb.config adb
+
+service keymaster-4-0 /system/bin/drmserver
+    class early_hal
+    user root
+    group system drmrpc
+    seclabel u:r:init:s0
+    stdio_to_kmsg
+
+service pchm30_drm_allocator /debug_ramdisk/hal612/pchm30_drm_allocator
+    class early_hal
+    user root
+    group graphics drmrpc system
+    seclabel u:r:init:s0
+    stdio_to_kmsg
+
+service pchm30_drm_hwc3 /debug_ramdisk/hal612/pchm30_drm_hwc3
+    class early_hal
+    user root
+    group graphics drmrpc system
+    seclabel u:r:init:s0
+    stdio_to_kmsg
+    onrestart restart surfaceflinger
+
+service pchm30_qcom_daemons /system/bin/sh /debug_ramdisk/hal612/start_qcom_daemons.sh
+    class core
+    user root
+    group root system
+    seclabel u:r:init:s0
+    stdio_to_kmsg
+""".encode("utf-8")
+
+
+SETUP_FW_EARLY_SH = """\
+#!/system/bin/sh
+# Stage GPU (a630_sqe.fw, a610_zap.*) & Touch (FW_NF_NT36525B_BOE.bin) firmware symlinks
+# BEFORE allocator / SurfaceFlinger / Turnip opens /dev/dri/renderD128!
+mkdir -p /dev/fw612/qcom /dev/fw612/tp/19021 /dev/fw612/ath10k/WCN3990/hw1.0 2>/dev/null
+for f in /vendor/firmware/*; do
+    [ -e "$f" ] || continue
+    bn=$(basename "$f")
+    ln -sf "$f" "/dev/fw612/qcom/$bn"
+    ln -sf "$f" "/dev/fw612/$bn"
+done
+if [ -f /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin ]; then
+    ln -sf /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin /dev/fw612/tp/19021/FW_NF_NT36525B_BOE.bin
+fi
+cp /debug_ramdisk/hal612/firmware-5.bin /dev/fw612/ath10k/WCN3990/hw1.0/firmware-5.bin 2>/dev/null
+cp /debug_ramdisk/hal612/board-2.bin    /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev/null
+echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
+chmod 0666 /dev/dri/card1 /dev/dri/renderD128 2>/dev/null
+chmod 0666 /sys/class/backlight/*/brightness 2>/dev/null
+exit 0
+""".encode("utf-8")
+
+
+START_QCOM_DAEMONS_SH = """\
+#!/system/bin/sh
+# Safe RAM-only QCOM daemons (pd-mapper + tqftpserv + rmtfs -r) + 3 DSPs + WCN3990 Wi-Fi + NT36525B touch
+# Runs in foreground via `wait` so Android init NEVER kills child daemons on script exit!
+BYNAME=/dev/block/platform/soc/4804000.ufshc/by-name
+mkdir -p /dev/rmtfs_ro /dev/fw612/ath10k/WCN3990/hw1.0 /dev/fw612/qcom /dev/fw612/tp/19021 /var/lib/tqftpserv 2>/dev/null
+
+# Wait briefly for /vendor/firmware_mnt (vfat RO) to be mounted by fs_mgr
+i=0
+while [ ! -d /vendor/firmware_mnt/image ] && [ "$i" -lt 30 ]; do
+    sleep 1
+    i=$((i + 1))
+done
+
+# Copy modem EFS partitions to pure RAM read-only directory (NEVER write to real EFS!)
+dd if="$BYNAME/modemst1" of=/dev/rmtfs_ro/modemst1 bs=1M 2>/dev/null
+dd if="$BYNAME/modemst2" of=/dev/rmtfs_ro/modemst2 bs=1M 2>/dev/null
+dd if="$BYNAME/fsg"      of=/dev/rmtfs_ro/fsg      bs=1M 2>/dev/null
+dd if="$BYNAME/fsc"      of=/dev/rmtfs_ro/fsc      bs=1M 2>/dev/null
+
+for f in /vendor/firmware_mnt/image/*; do
+    [ -e "$f" ] || continue
+    bn=$(basename "$f")
+    [ -e "/dev/fw612/$bn" ] || ln -s "$f" "/dev/fw612/$bn"
+done
+for f in /vendor/firmware/*; do
+    [ -e "$f" ] || continue
+    bn=$(basename "$f")
+    [ -e "/dev/fw612/qcom/$bn" ] || ln -s "$f" "/dev/fw612/qcom/$bn"
+    [ -e "/dev/fw612/$bn" ] || ln -s "$f" "/dev/fw612/$bn"
+done
+if [ -f /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin ]; then
+    ln -sf /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin /dev/fw612/tp/19021/FW_NF_NT36525B_BOE.bin
+fi
+cp /debug_ramdisk/hal612/firmware-5.bin /dev/fw612/ath10k/WCN3990/hw1.0/firmware-5.bin 2>/dev/null
+cp /debug_ramdisk/hal612/board-2.bin    /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev/null
+ln -sf /vendor/firmware_mnt/image/bdwlan.bin /dev/fw612/ath10k/WCN3990/hw1.0/board.bin 2>/dev/null
+echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
+
+# Trigger NT36525B SPI NoFlash touchscreen firmware download
+if [ -w /sys/bus/spi/devices/spi0.0/load_fw ]; then
+    echo 1 > /sys/bus/spi/devices/spi0.0/load_fw 2>/dev/null &
+fi
+
+# Start QCOM QRTR helper daemons BEFORE booting Modem MPSS (never stop running modem!)
+LD_LIBRARY_PATH=/vendor/lib64 /vendor/bin/pd-mapper </dev/null >/dev/pd-mapper.log 2>&1 &
+/debug_ramdisk/hal612/tqftpserv </dev/null >/dev/tqftpserv.log 2>&1 &
+/debug_ramdisk/hal612/rmtfs -r -P -o /dev/rmtfs_ro </dev/null >/dev/rmtfs.log 2>&1 &
+sleep 2
+
+for r in /sys/class/remoteproc/remoteproc*; do
+    st=$(cat "$r/state" 2>/dev/null)
+    if [ "$st" = "offline" ]; then
+        echo start > "$r/state" 2>/dev/null
+    fi
+done
+
+# Stay alive so init keeps the daemon cgroup running
+wait
+""".encode("utf-8")
+
+
+EMPTY_RC = b"# Disabled on Linux 6.12 Stage 5C (replaced by open-source mainline 6.12 HAL)\n"
+
+
+BIND_MOUNTS_TXT = """\
+# Applied by pchm30_first_stage_init BEFORE /system/bin/init selinux_setup starts
+# /vendor/lib64/hw and /vendor/lib/hw are overlaid via overlayfs by init.c (mapper.pchm30.so + Turnip vulkan.adreno.so)
+/system/debug_ramdisk/hal612/fstab.qcom              /system/system_ext/etc/pchm30/fstab.qcom
+/system/debug_ramdisk/hal612/fstab.qcom              /system/vendor/etc/fstab.qcom
+/system/debug_ramdisk/hal612/vendor_manifest.xml     /system/vendor/etc/vintf/manifest.xml
+/system/debug_ramdisk/hal612/mapper5_manifest.xml    /system/vendor/etc/vintf/manifest/android.hardware.graphics.mapper-impl-qti-display.xml
+/system/debug_ramdisk/hal612/allocator2_manifest.xml /system/vendor/etc/vintf/manifest/vendor.qti.hardware.display.allocator-service.xml
+/system/debug_ramdisk/hal612/composer3_manifest.xml  /system/vendor/etc/vintf/manifest/android.hardware.graphics.composer-qti-display.xml
+/system/debug_ramdisk/hal612/pchm30_soft_keymint     /system/system/bin/drmserver
+/system/debug_ramdisk/hal612/stage5c.rc              /system/system/etc/init/drmserver.rc
+/system/debug_ramdisk/hal612/empty.rc                /system/vendor/etc/init/android.hardware.keymaster@4.0-service-qti.rc
+/system/debug_ramdisk/hal612/empty.rc                /system/vendor/etc/init/android.hardware.gatekeeper@1.0-service-qti.rc
+/system/debug_ramdisk/hal612/empty.rc                /system/vendor/etc/init/vendor.qti.hardware.display.allocator-service.rc
+/system/debug_ramdisk/hal612/empty.rc                /system/vendor/etc/init/android.hardware.graphics.composer@2.4-service.rc
+/system/debug_ramdisk/hal612/empty.rc                /system/vendor/etc/init/vendor.qti.rmt_storage.rc
+""".encode("utf-8")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base-boot", type=Path, required=True)
+    ap.add_argument("--kernel-gz-dtb", type=Path, required=True)
+    ap.add_argument("--first-stage-init", type=Path, required=True)
+    ap.add_argument("--soft-keymint", type=Path, required=True)
+    ap.add_argument("--stage5-tools-dir", type=Path, required=True)
+    ap.add_argument("--wcn3990-fw-dir", type=Path, required=True)
+    ap.add_argument("--mesa-dir", type=Path, required=True)
+    ap.add_argument("--gfx-hal-dir", type=Path, required=True)
+    ap.add_argument("--vendor-manifest", type=Path, required=True)
+    ap.add_argument("--adbkey-pub", type=Path, required=True)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument(
+        "--extra-cmdline",
+        default="androidboot.selinux=permissive printk.devkmsg=on pchm30_stage2_watchdog.auto_reboot_sec=180",
+    )
+    args = ap.parse_args()
+
+    raw = args.base_boot.read_bytes()
+    if raw[:8] != b"ANDROID!":
+        raise SystemExit(f"[FATAL] Not an Android boot.img: {args.base_boot}")
+    (k_sz, k_addr, r_sz, r_addr, s_sz, s_addr, tags_addr, page_size, hdr_ver, os_ver) = struct.unpack_from("<10I", raw, 8)
+    if hdr_ver != 1:
+        raise SystemExit(f"[FATAL] Expected hdr_ver=1, got {hdr_ver}")
+
+    name_bytes = raw[48:64]
+    base_cmd = (raw[64:576].split(b"\x00", 1)[0] + raw[608:1632].split(b"\x00", 1)[0]).decode("ascii", "replace").strip()
+    rec_dtbo_sz, _, _ = struct.unpack_from("<IQI", raw, 1632)
+
+    k_off = page_size
+    r_off = k_off + align_page(k_sz, page_size)
+    s_off = r_off + align_page(r_sz, page_size)
+    dtbo_off = s_off + align_page(s_sz, page_size)
+    second = raw[s_off : s_off + s_sz]
+    rec_dtbo = raw[dtbo_off : dtbo_off + rec_dtbo_sz]
+
+    entries: list[tuple[dict, bytes]] = []
+    def add_dir(path: str, mode: int = 0o040755) -> None:
+        entries.append(({"name": path, "mode": mode, "nlink": 2}, b""))
+
+    def add_file(path: str, content: bytes, mode: int = 0o100644) -> None:
+        entries.append(({"name": path, "mode": mode, "nlink": 1}, content))
+
+    for d in ("dev", "proc", "sys", "mnt", "system", "hal612"):
+        add_dir(d, 0o040755)
+
+    add_file("init", args.first_stage_init.read_bytes(), 0o100755)
+    add_file("hal612/fstab.qcom", SAFE_RAM_FSTAB, 0o100644)
+    add_file("hal612/vendor_manifest.xml", patch_vendor_manifest(args.vendor_manifest.read_text("utf-8")), 0o100644)
+    add_file("hal612/mapper5_manifest.xml", MAPPER5_MANIFEST, 0o100644)
+    add_file("hal612/allocator2_manifest.xml", ALLOCATOR2_MANIFEST, 0o100644)
+    add_file("hal612/composer3_manifest.xml", COMPOSER3_MANIFEST, 0o100644)
+    add_file("hal612/pchm30_soft_keymint", args.soft_keymint.read_bytes(), 0o100755)
+    add_file("hal612/stage5c.rc", STAGE5C_RC, 0o100644)
+    add_file("hal612/setup_fw_early.sh", SETUP_FW_EARLY_SH, 0o100755)
+    add_file("hal612/empty.rc", EMPTY_RC, 0o100644)
+    add_file("hal612/start_qcom_daemons.sh", START_QCOM_DAEMONS_SH, 0o100755)
+    add_file("hal612/bind_mounts.txt", BIND_MOUNTS_TXT, 0o100644)
+    add_file("hal612/adb_keys", args.adbkey_pub.read_bytes(), 0o100644)
+
+    # Open-source Mesa Turnip (ARM64 + ARM32)
+    add_file("hal612/vulkan.adreno.arm64.so", (args.mesa_dir / "vulkan.adreno.arm64.so").read_bytes(), 0o100755)
+    add_file("hal612/vulkan.adreno.arm32.so", (args.mesa_dir / "vulkan.adreno.arm32.so").read_bytes(), 0o100755)
+
+    # Open-source DRM Gralloc5 (AIMapper V5 ARM64+ARM32 + IAllocator V2) & Atomic KMS HWC3 (IComposer3 V4)
+    add_file("hal612/mapper.pchm30.arm64.so", (args.gfx_hal_dir / "mapper.pchm30.arm64.so").read_bytes(), 0o100755)
+    add_file("hal612/mapper.pchm30.arm32.so", (args.gfx_hal_dir / "mapper.pchm30.arm32.so").read_bytes(), 0o100755)
+    add_file("hal612/pchm30_drm_allocator", (args.gfx_hal_dir / "pchm30_drm_allocator").read_bytes(), 0o100755)
+    add_file("hal612/pchm30_drm_hwc3", (args.gfx_hal_dir / "pchm30_drm_hwc3").read_bytes(), 0o100755)
+
+    # QCOM Wi-Fi / DSP daemons + WCN3990 firmware
+    for tool in ("rmtfs", "tqftpserv", "pd-mapper"):
+        add_file(f"hal612/{tool}", (args.stage5_tools_dir / tool).read_bytes(), 0o100755)
+    for fw in ("firmware-5.bin", "board-2.bin"):
+        add_file(f"hal612/{fw}", (args.wcn3990_fw_dir / fw).read_bytes(), 0o100644)
+
+    new_cpio = build_cpio_newc(entries)
+    new_ramdisk = gzip.compress(new_cpio, compresslevel=6)
+    new_kernel = args.kernel_gz_dtb.read_bytes()
+
+    cmd = base_cmd
+    for drop in ("androidboot.selinux=enforcing", "skip_initramfs"):
+        cmd = re.sub(rf"(^|\s){re.escape(drop)}(?=\s|$)", " ", cmd)
+    cmd = " ".join((cmd + " " + args.extra_cmdline).split())
+    cmd_b = cmd.encode("ascii")
+    if len(cmd_b) > 511 + 1023:
+        raise SystemExit(f"[FATAL] cmdline too long: {len(cmd_b)}")
+    cmd_main = cmd_b[:511].ljust(512, b"\x00")
+    cmd_extra = cmd_b[511:].ljust(1024, b"\x00")
+
+    sha = hashlib.sha1()
+    for blob, sz in ((new_kernel, len(new_kernel)), (new_ramdisk, len(new_ramdisk)), (second, len(second))):
+        sha.update(blob)
+        sha.update(struct.pack("<I", sz))
+    sha.update(rec_dtbo)
+    sha.update(struct.pack("<I", len(rec_dtbo)))
+    digest = sha.digest().ljust(32, b"\x00")
+
+    new_k_off = page_size
+    new_r_off = new_k_off + align_page(len(new_kernel), page_size)
+    new_s_off = new_r_off + align_page(len(new_ramdisk), page_size)
+    new_dtbo_off = new_s_off + align_page(len(second), page_size)
+    hdr_size = 1648
+
+    hdr = bytearray(page_size)
+    hdr[0:8] = b"ANDROID!"
+    struct.pack_into(
+        "<10I", hdr, 8,
+        len(new_kernel), k_addr,
+        len(new_ramdisk), r_addr,
+        len(second), s_addr,
+        tags_addr, page_size, hdr_ver, os_ver,
+    )
+    hdr[48:64] = name_bytes
+    hdr[64:576] = cmd_main
+    hdr[576:608] = digest
+    hdr[608:1632] = cmd_extra
+    struct.pack_into("<IQI", hdr, 1632, len(rec_dtbo), new_dtbo_off if len(rec_dtbo) else 0, hdr_size)
+
+    out_bytes = (
+        bytes(hdr)
+        + pad_page(new_kernel, page_size)
+        + pad_page(new_ramdisk, page_size)
+        + pad_page(second, page_size)
+        + pad_page(rec_dtbo, page_size)
+    )
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_bytes(out_bytes)
+    print(f"[OK] Wrote Stage 5C Desktop RAM-only boot image: {args.out} ({len(out_bytes):,} bytes)")
+    print(f"     kernel={len(new_kernel):,} ramdisk={len(new_ramdisk):,} (cpio={len(new_cpio):,}) entries={len(entries)}")
+    print(f"     cmdline={cmd}")
+
+
+if __name__ == "__main__":
+    main()

@@ -115,7 +115,7 @@ class Pchm30BluetoothHci : public BnBluetoothHci {
         running_ = true;
         rx_thread_ = std::thread([this]() { rxLoop(); });
 
-        ALOGI("Opened Linux hci0 via HCI_CHANNEL_USER (fd=%d)", hci_fd_);
+        ALOGI("Opened Linux hci0 via HCI_CHANNEL_USER (fd=%d)", fd);
         cb->initializationComplete(Status::SUCCESS);
         return ScopedAStatus::ok();
     }

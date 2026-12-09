@@ -33,6 +33,9 @@ mkdir -p "$WORK/aidl_root/android/hardware/common" \
          "$WORK/aidl_root/android/hardware/graphics/common" \
          "$WORK/aidl_root/android/hardware/graphics/allocator" \
          "$WORK/aidl_root/android/hardware/graphics/composer3" \
+         "$WORK/aidl_root/android/hardware/soundtrigger3" \
+         "$WORK/aidl_root/android/media/soundtrigger" \
+         "$WORK/aidl_root/android/media/audio/common" \
          "$WORK/aidl_gen/include" \
          "$WORK/aidl_gen/src" \
          "$WORK/aosp_inc/cutils" \
@@ -50,6 +53,7 @@ fetch_tar() {
 
 echo "=== 1. Fetching AOSP android16-release AIDL & stable-c IMapper + libbinder_ndk headers ==="
 HW="https://android.googlesource.com/platform/hardware/interfaces/+archive/refs/heads/android16-release"
+SYSHW="https://android.googlesource.com/platform/system/hardware/interfaces/+archive/refs/heads/android16-release"
 FW="https://android.googlesource.com/platform/frameworks/native/+archive/refs/heads/android16-release"
 
 fetch_tar "$HW/common/aidl/android/hardware/common.tar.gz" "$WORK/aidl_root/android/hardware/common"
@@ -57,6 +61,9 @@ fetch_tar "$HW/drm/common/aidl/android/hardware/drm.tar.gz" "$WORK/aidl_root/and
 fetch_tar "$HW/graphics/common/aidl/android/hardware/graphics/common.tar.gz" "$WORK/aidl_root/android/hardware/graphics/common"
 fetch_tar "$HW/graphics/allocator/aidl/android/hardware/graphics/allocator.tar.gz" "$WORK/aidl_root/android/hardware/graphics/allocator"
 fetch_tar "$HW/graphics/composer/aidl/android/hardware/graphics/composer3.tar.gz" "$WORK/aidl_root/android/hardware/graphics/composer3"
+fetch_tar "$HW/soundtrigger/aidl/android/hardware/soundtrigger3.tar.gz" "$WORK/aidl_root/android/hardware/soundtrigger3"
+fetch_tar "$SYSHW/media/aidl/android/media/soundtrigger.tar.gz" "$WORK/aidl_root/android/media/soundtrigger"
+fetch_tar "$SYSHW/media/aidl/android/media/audio/common.tar.gz" "$WORK/aidl_root/android/media/audio/common"
 fetch_tar "$HW/graphics/mapper/stable-c/include/android/hardware/graphics/mapper.tar.gz" "$WORK/aosp_inc/android/hardware/graphics/mapper"
 fetch_tar "$HW/graphics/mapper/stable-c/implutils/include/android/hardware/graphics/mapper/utils.tar.gz" "$WORK/aosp_inc/android/hardware/graphics/mapper/utils"
 fetch_tar "$FW/libs/binder/ndk/include_cpp/android.tar.gz" "$WORK/aosp_inc/android"
@@ -112,6 +119,9 @@ run_aidl_pkg "$WORK/aidl_root/android/hardware/common" 2
 run_aidl_pkg "$WORK/aidl_root/android/hardware/graphics/common" 6
 run_aidl_pkg "$WORK/aidl_root/android/hardware/graphics/allocator" 2
 run_aidl_pkg "$WORK/aidl_root/android/hardware/graphics/composer3" 4
+run_aidl_pkg "$WORK/aidl_root/android/media/audio/common" 4
+run_aidl_pkg "$WORK/aidl_root/android/media/soundtrigger" 3
+run_aidl_pkg "$WORK/aidl_root/android/hardware/soundtrigger3" 3
 
 echo "Generated AIDL headers: $(find "$WORK/aidl_gen/include" -name '*.h' | wc -l)"
 echo "Generated AIDL sources: $(find "$WORK/aidl_gen/src" -name '*.cpp' | wc -l)"
@@ -257,11 +267,19 @@ echo "=== 8. Building pchm30_drm_hwc3 (ARM64 AIDL IComposer3 V4 + DRM Atomic KMS
   -o out/stage5c_gfx_hal/pchm30_drm_hwc3
 "$STRIP" out/stage5c_gfx_hal/pchm30_drm_hwc3
 
+echo "=== 8b. Building pchm30_soft_soundtrigger (ARM64 AIDL ISoundTriggerHw V3 stub) ==="
+"$CXX64" "${COMMON_FLAGS[@]}" "${COMMON_INC[@]}" -static-libstdc++ \
+  userspace/pchm30_drm_gfx/soundtrigger_stub.cpp "$WORK/libaidl_gfx.a" \
+  -L"$WORK/stub_lib" -lbinder_ndk -llog \
+  -o out/stage5c_gfx_hal/pchm30_soft_soundtrigger
+"$STRIP" out/stage5c_gfx_hal/pchm30_soft_soundtrigger
+
 echo "=== 9. Verifying ELF dynamic dependencies ==="
 for f in out/stage5c_gfx_hal/mapper.pchm30.arm64.so \
          out/stage5c_gfx_hal/mapper.pchm30.arm32.so \
          out/stage5c_gfx_hal/pchm30_drm_allocator \
-         out/stage5c_gfx_hal/pchm30_drm_hwc3; do
+         out/stage5c_gfx_hal/pchm30_drm_hwc3 \
+         out/stage5c_gfx_hal/pchm30_soft_soundtrigger; do
   echo "--- $f ---"
   file "$f"
   readelf -d "$f" | grep -E "NEEDED|SONAME" || true
@@ -270,5 +288,6 @@ done
 sha256sum out/stage5c_gfx_hal/mapper.pchm30.arm64.so \
           out/stage5c_gfx_hal/mapper.pchm30.arm32.so \
           out/stage5c_gfx_hal/pchm30_drm_allocator \
-          out/stage5c_gfx_hal/pchm30_drm_hwc3 > out/stage5c_gfx_hal/SHA256SUMS.txt
+          out/stage5c_gfx_hal/pchm30_drm_hwc3 \
+          out/stage5c_gfx_hal/pchm30_soft_soundtrigger > out/stage5c_gfx_hal/SHA256SUMS.txt
 cat out/stage5c_gfx_hal/SHA256SUMS.txt

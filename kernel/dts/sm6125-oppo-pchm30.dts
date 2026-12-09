@@ -1226,6 +1226,7 @@
 					vdda-supply = <&pm8008_l4>;
 					vddd-supply = <&pm8008_l2>;
 					reset-gpios = <&tlmm 41 GPIO_ACTIVE_LOW>;
+					mipisel-gpios = <&tlmm 27 GPIO_ACTIVE_HIGH>;
 					rotation = <90>;
 					orientation = <1>;
 
@@ -1234,6 +1235,32 @@
 							remote-endpoint = <&csiphy0_ep>;
 							data-lanes = <0 1 2 3>;
 							link-frequencies = /bits/ 64 <80000000 200000000>;
+						};
+					};
+				};
+
+				s5k3p9sp: camera@10 {
+					compatible = "samsung,s5k3p9sp";
+					reg = <0x10>;
+					pinctrl-names = "default";
+					pinctrl-0 = <&cam_mclk2_active &cam_front_reset_active>;
+					/* Stock DTBO qcom,camera@1 (Front 16MP S5K3P9SP): GPIO34=MCLK0, GPIO48=RESET, GPIO27=MIPISEL HIGH */
+					clocks = <&gcc GCC_CAMSS_MCLK0_CLK>;
+					assigned-clocks = <&gcc GCC_CAMSS_MCLK0_CLK_SRC>;
+					assigned-clock-rates = <24000000>;
+					vddio-supply = <&vreg_l12a>;
+					vdda-supply = <&pm8008_l4>;
+					vddd-supply = <&pm8008_l2>;
+					reset-gpios = <&tlmm 48 GPIO_ACTIVE_LOW>;
+					mipisel-gpios = <&tlmm 27 GPIO_ACTIVE_HIGH>;
+					rotation = <270>;
+					orientation = <0>;
+
+					port {
+						s5k3p9sp_ep: endpoint {
+							remote-endpoint = <&csiphy0_ep1>;
+							data-lanes = <0 1 2 3>;
+							link-frequencies = /bits/ 64 <276000000>;
 						};
 					};
 				};
@@ -1396,11 +1423,21 @@
 
 				port@0 {
 					reg = <0>;
+					#address-cells = <1>;
+					#size-cells = <0>;
 
-					csiphy0_ep: endpoint {
+					csiphy0_ep: endpoint@0 {
+						reg = <0>;
 						clock-lanes = <7>;
 						data-lanes = <0 1 2 3>;
 						remote-endpoint = <&hi846_ep>;
+					};
+
+					csiphy0_ep1: endpoint@1 {
+						reg = <1>;
+						clock-lanes = <7>;
+						data-lanes = <0 1 2 3>;
+						remote-endpoint = <&s5k3p9sp_ep>;
 					};
 				};
 			};

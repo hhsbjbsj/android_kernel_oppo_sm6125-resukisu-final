@@ -208,12 +208,17 @@ on early-init
     setprop pm.dexopt.boot-after-mainline-update assume-verified
     # Route SurfaceFlinger RenderEngine to Mesa Turnip Vulkan 1.3 (Adreno 610),
     # and app HWUI / OpenGL ES to built-in Android 17 ANGLE (single-queue over Turnip Vulkan 1.3)
+    # Anti-flicker / anti-black-block fix for Adreno 610 (128KB GMEM) on Mesa 25.0.7 Turnip:
+    # disable GMEM tile binning, UBWC, and LRZ; force clean flush and disable unsignaled auto-latch & partial client cache.
+    export TU_DEBUG nobin,noubwc,flushall,nolrz
     setprop debug.renderengine.backend skiavkthreaded
     setprop persist.graphics.egl angle
     setprop debug.hwui.renderer skiagl
     setprop ro.hwui.use_vulkan false
     setprop debug.sf.disable_backpressure 0
     setprop debug.sf.latch_unsignaled 0
+    setprop debug.sf.auto_latch_unsignaled 0
+    setprop debug.sf.disable_client_composition_cache 1
     setprop ro.surface_flinger.use_color_management false
     # Unblock ColorOS 17 com.android.bluetooth on mainline hci0 (skip missing QTI HIDL btconfigstore / a2dp offload)
     setprop ro.vendor.bluetooth.btconfigstore false

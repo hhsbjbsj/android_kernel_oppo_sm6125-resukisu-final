@@ -366,24 +366,68 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                 q6afe_c.write_text(q6_text, encoding="utf-8")
                 print("[PASS] Patched sound/soc/qcom/qdsp6/q6afe.c with clock failure diagnostic log")
 
-    # 4c6. Fix upstream Linux 6.12 CAMSS_660 ISPIF allocation omission in drivers/media/platform/qcom/camss/camss.c
-    #      msm_ispif_subdev_init() expects camss->ispif allocated whenever res->ispif_res is non-NULL (incl. CAMSS_660).
+    # 4c6. Fix upstream Linux 6.12 CAMSS_660 ISPIF allocation omission + mutable sensor->CSIPHY links for dual sensors (hi846 + s5k3p9sp)
     camss_c = kernel_dir / "drivers/media/platform/qcom/camss/camss.c"
     if camss_c.is_file():
         cm_text = camss_c.read_text(encoding="utf-8")
+        cm_changed = False
         old_ispif = "\tif (camss->res->version == CAMSS_8x16 ||\n\t    camss->res->version == CAMSS_8x96) {"
         if old_ispif in cm_text:
             cm_text = cm_text.replace(old_ispif, "\tif (camss->res->ispif_res) {", 1)
+            cm_changed = True
+        old_slink = (
+            "\t\t\tret = media_create_pad_link(sensor, i,\n"
+            "\t\t\t\tinput, MSM_CSIPHY_PAD_SINK,\n"
+            "\t\t\t\tMEDIA_LNK_FL_IMMUTABLE | MEDIA_LNK_FL_ENABLED);"
+        )
+        new_slink = (
+            "\t\t\t/* pchm30_mutable_sensor_link: allow rear hi846 and front s5k3p9sp to share CSIPHY0 via MIPI mux */\n"
+            "\t\t\tret = media_create_pad_link(sensor, i,\n"
+            "\t\t\t\tinput, MSM_CSIPHY_PAD_SINK,\n"
+            "\t\t\t\t0);"
+        )
+        if old_slink in cm_text:
+            cm_text = cm_text.replace(old_slink, new_slink, 1)
+            cm_changed = True
+        elif "pchm30_mutable_sensor_link" not in cm_text:
+            raise SystemExit("[FATAL] Could not locate sensor->csiphy media_create_pad_link in camss.c")
+        if cm_changed:
             camss_c.write_text(cm_text, encoding="utf-8")
-            print("[PASS] Patched drivers/media/platform/qcom/camss/camss.c to allocate ISPIF for CAMSS_660")
+            print("[PASS] Patched drivers/media/platform/qcom/camss/camss.c (ISPIF alloc for CAMSS_660 + mutable dual-sensor CSIPHY links)")
 
-    # 4c7. Fix upstream hi846.c power-on reset pulse/5ms timing & 4-lane default mode bug (640x480 has 0 4-lane regs!)
+    # 4c6b. Stage native Samsung S5K3P9SP 16MP Front Camera driver (compiled via CONFIG_VIDEO_HI846=y -> zero Kconfig churn!)
+    s5k_src = repo_root / "kernel/drivers/pchm30_s5k3p9sp.c"
+    if s5k_src.is_file():
+        i2c_cam_dir = kernel_dir / "drivers/media/i2c"
+        shutil.copy2(s5k_src, i2c_cam_dir / "pchm30_s5k3p9sp.c")
+        imk = i2c_cam_dir / "Makefile"
+        imk_text = imk.read_text(encoding="utf-8")
+        if "pchm30_s5k3p9sp.o" not in imk_text:
+            imk.write_text(
+                imk_text.rstrip() + "\nobj-$(CONFIG_VIDEO_HI846) += pchm30_s5k3p9sp.o\n",
+                encoding="utf-8",
+            )
+        print("[PASS] Staged drivers/media/i2c/pchm30_s5k3p9sp.c (built-in via CONFIG_VIDEO_HI846=y)")
+
+    # 4c7. Fix upstream hi846.c power-on reset pulse/5ms timing, MIPI mux GPIO27 LOW, & 4-lane default mode bug (640x480 has 0 4-lane regs!)
     hi846_c = kernel_dir / "drivers/media/i2c/hi846.c"
     if hi846_c.is_file():
         h_text = hi846_c.read_text(encoding="utf-8")
         if "pchm30_hi846_fix" not in h_text:
+            old_struct = "\tstruct gpio_desc *rst_gpio;\n\tstruct gpio_desc *shutdown_gpio;\n"
+            new_struct = "\tstruct gpio_desc *rst_gpio;\n\tstruct gpio_desc *shutdown_gpio;\n\tstruct gpio_desc *mipisel_gpio;\n"
+            if old_struct not in h_text:
+                raise SystemExit("[FATAL] Could not locate gpio_desc fields in drivers/media/i2c/hi846.c")
+            h_text = h_text.replace(old_struct, new_struct, 1)
+
             old_rst = '\thi846->rst_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);'
-            new_rst = '\t/* pchm30_hi846_fix: start with RESET asserted (physical LOW) */\n\thi846->rst_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);'
+            new_rst = (
+                '\t/* pchm30_hi846_fix: start with RESET asserted (physical LOW) + shared MIPI mux GPIO27 */\n'
+                '\thi846->rst_gpio = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);\n'
+                '\thi846->mipisel_gpio = devm_gpiod_get_optional(dev, "mipisel", GPIOD_OUT_LOW | GPIOD_FLAGS_BIT_NONEXCLUSIVE);\n'
+                '\tif (IS_ERR(hi846->mipisel_gpio))\n'
+                '\t\treturn PTR_ERR(hi846->mipisel_gpio);'
+            )
             if old_rst not in h_text:
                 raise SystemExit("[FATAL] Could not locate rst_gpio init in drivers/media/i2c/hi846.c")
             h_text = h_text.replace(old_rst, new_rst, 1)
@@ -411,6 +455,8 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                 "static int hi846_power_on(struct hi846 *hi846)\n"
                 "{\n"
                 "\tint ret;\n\n"
+                "\tif (hi846->mipisel_gpio)\n"
+                "\t\tgpiod_set_value_cansleep(hi846->mipisel_gpio, 0);\n\n"
                 "\tif (hi846->rst_gpio) {\n"
                 "\t\tgpiod_set_value_cansleep(hi846->rst_gpio, 1);\n"
                 "\t\tusleep_range(1000, 2000);\n"
@@ -455,7 +501,244 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             h_text = h_text.replace(old_ctrl, new_ctrl, 1)
 
             hi846_c.write_text(h_text, encoding="utf-8")
-            print("[PASS] Patched drivers/media/i2c/hi846.c (reset pulse + 5ms delay + 4-lane default + set_ctrl ret=0)")
+            print("[PASS] Patched drivers/media/i2c/hi846.c (mipisel LOW + reset pulse + 5ms delay + 4-lane default + set_ctrl ret=0)")
+
+    # 4c8b. Prevent SM6125 CAMSS hard reboot on close(/dev/video0) when media links are active:
+    #       keep CSIPHY/CSID/ISPIF clocks & runtime PM warm once enabled, while still running IRQ mask/unmask,
+    #       clock-rate updates, hardware resets, and sensor pm_runtime power-off cleanly between rear/front switches.
+    ispif_c = kernel_dir / "drivers/media/platform/qcom/camss/camss-ispif.c"
+    if ispif_c.is_file():
+        ip_text = ispif_c.read_text(encoding="utf-8")
+        if "pchm30_ispif_clk_keep" not in ip_text:
+            old_ip = (
+                "\t\tret = pm_runtime_resume_and_get(dev);\n"
+                "\t\tif (ret < 0)\n"
+                "\t\t\tgoto exit;\n\n"
+                "\t\tret = camss_enable_clocks(ispif->nclocks, ispif->clock, dev);\n"
+                "\t\tif (ret < 0) {\n"
+                "\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\tgoto exit;\n"
+                "\t\t}\n\n"
+                "\t\tret = ispif_reset(ispif, line->vfe_id);\n"
+                "\t\tif (ret < 0) {\n"
+                "\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\tcamss_disable_clocks(ispif->nclocks, ispif->clock);\n"
+                "\t\t\tgoto exit;\n"
+                "\t\t}\n\n"
+                "\t\tispif->intf_cmd[line->vfe_id].cmd_0 = CMD_ALL_NO_CHANGE;\n"
+                "\t\tispif->intf_cmd[line->vfe_id].cmd_1 = CMD_ALL_NO_CHANGE;\n\n"
+                "\t\tispif->power_count++;\n"
+                "\t} else {\n"
+                "\t\tif (ispif->power_count == 0) {\n"
+                "\t\t\tdev_err(dev, \"ispif power off on power_count == 0\\n\");\n"
+                "\t\t\tgoto exit;\n"
+                "\t\t} else if (ispif->power_count == 1) {\n"
+                "\t\t\tcamss_disable_clocks(ispif->nclocks, ispif->clock);\n"
+                "\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t}\n\n"
+                "\t\tispif->power_count--;\n"
+            )
+            new_ip = (
+                "\t\t/* pchm30_ispif_clk_keep: keep ISPIF clocks warm on SM6125 so close(vfd) never resets SoC */\n"
+                "\t\t{\n"
+                "\t\t\tstatic bool pchm30_ispif_clk_on;\n"
+                "\t\t\tif (!pchm30_ispif_clk_on) {\n"
+                "\t\t\t\tret = pm_runtime_resume_and_get(dev);\n"
+                "\t\t\t\tif (ret < 0)\n"
+                "\t\t\t\t\tgoto exit;\n"
+                "\t\t\t\tret = camss_enable_clocks(ispif->nclocks, ispif->clock, dev);\n"
+                "\t\t\t\tif (ret < 0) {\n"
+                "\t\t\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\t\t\tgoto exit;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t\tpchm30_ispif_clk_on = true;\n"
+                "\t\t\t}\n"
+                "\t\t}\n\n"
+                "\t\tret = ispif_reset(ispif, line->vfe_id);\n"
+                "\t\tif (ret < 0)\n"
+                "\t\t\tgoto exit;\n\n"
+                "\t\tispif->intf_cmd[line->vfe_id].cmd_0 = CMD_ALL_NO_CHANGE;\n"
+                "\t\tispif->intf_cmd[line->vfe_id].cmd_1 = CMD_ALL_NO_CHANGE;\n\n"
+                "\t\tispif->power_count++;\n"
+                "\t} else {\n"
+                "\t\tif (ispif->power_count == 0) {\n"
+                "\t\t\tdev_err(dev, \"ispif power off on power_count == 0\\n\");\n"
+                "\t\t\tgoto exit;\n"
+                "\t\t}\n\n"
+                "\t\tispif->power_count--;\n"
+            )
+            if old_ip not in ip_text:
+                raise SystemExit("[FATAL] Could not locate ispif_set_power block in camss-ispif.c")
+            ip_text = ip_text.replace(old_ip, new_ip, 1)
+            ispif_c.write_text(ip_text, encoding="utf-8")
+            print("[PASS] Patched drivers/media/platform/qcom/camss/camss-ispif.c (keep clocks warm across close(vfd))")
+
+    csid_c = kernel_dir / "drivers/media/platform/qcom/camss/camss-csid.c"
+    if csid_c.is_file():
+        cd_text = csid_c.read_text(encoding="utf-8")
+        if "pchm30_csid_clk_keep" not in cd_text:
+            old_cd = (
+                "\t\tret = pm_runtime_resume_and_get(dev);\n"
+                "\t\tif (ret < 0)\n"
+                "\t\t\treturn ret;\n\n"
+                "\t\tret = regulator_bulk_enable(csid->num_supplies,\n"
+                "\t\t\t\t\t    csid->supplies);\n"
+                "\t\tif (ret < 0) {\n"
+                "\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\treturn ret;\n"
+                "\t\t}\n\n"
+                "\t\tret = csid_set_clock_rates(csid);\n"
+                "\t\tif (ret < 0) {\n"
+                "\t\t\tregulator_bulk_disable(csid->num_supplies,\n"
+                "\t\t\t\t\t       csid->supplies);\n"
+                "\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\treturn ret;\n"
+                "\t\t}\n\n"
+                "\t\tret = camss_enable_clocks(csid->nclocks, csid->clock, dev);\n"
+                "\t\tif (ret < 0) {\n"
+                "\t\t\tregulator_bulk_disable(csid->num_supplies,\n"
+                "\t\t\t\t\t       csid->supplies);\n"
+                "\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\treturn ret;\n"
+                "\t\t}\n\n"
+                "\t\tcsid->phy.need_vc_update = true;\n\n"
+                "\t\tenable_irq(csid->irq);\n\n"
+                "\t\tret = csid->res->hw_ops->reset(csid);\n"
+                "\t\tif (ret < 0) {\n"
+                "\t\t\tdisable_irq(csid->irq);\n"
+                "\t\t\tcamss_disable_clocks(csid->nclocks, csid->clock);\n"
+                "\t\t\tregulator_bulk_disable(csid->num_supplies,\n"
+                "\t\t\t\t\t       csid->supplies);\n"
+                "\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\treturn ret;\n"
+                "\t\t}\n\n"
+                "\t\tcsid->res->hw_ops->hw_version(csid);\n"
+                "\t} else {\n"
+                "\t\tdisable_irq(csid->irq);\n"
+                "\t\tcamss_disable_clocks(csid->nclocks, csid->clock);\n"
+                "\t\tregulator_bulk_disable(csid->num_supplies,\n"
+                "\t\t\t\t       csid->supplies);\n"
+                "\t\tpm_runtime_put_sync(dev);\n"
+                "\t\tcsid->res->parent_dev_ops->put(camss, csid->id);\n"
+                "\t}\n"
+            )
+            new_cd = (
+                "\t\t/* pchm30_csid_clk_keep: keep CSID clocks & supplies warm on SM6125 so close(vfd) never resets SoC */\n"
+                "\t\t{\n"
+                "\t\t\tstatic unsigned long pchm30_csid_on;\n"
+                "\t\t\tif (!(pchm30_csid_on & BIT(csid->id))) {\n"
+                "\t\t\t\tret = pm_runtime_resume_and_get(dev);\n"
+                "\t\t\t\tif (ret < 0) {\n"
+                "\t\t\t\t\tcsid->res->parent_dev_ops->put(camss, csid->id);\n"
+                "\t\t\t\t\treturn ret;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t\tret = regulator_bulk_enable(csid->num_supplies, csid->supplies);\n"
+                "\t\t\t\tif (ret < 0) {\n"
+                "\t\t\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\t\t\tcsid->res->parent_dev_ops->put(camss, csid->id);\n"
+                "\t\t\t\t\treturn ret;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t\tret = csid_set_clock_rates(csid);\n"
+                "\t\t\t\tif (ret < 0) {\n"
+                "\t\t\t\t\tregulator_bulk_disable(csid->num_supplies, csid->supplies);\n"
+                "\t\t\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\t\t\tcsid->res->parent_dev_ops->put(camss, csid->id);\n"
+                "\t\t\t\t\treturn ret;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t\tret = camss_enable_clocks(csid->nclocks, csid->clock, dev);\n"
+                "\t\t\t\tif (ret < 0) {\n"
+                "\t\t\t\t\tregulator_bulk_disable(csid->num_supplies, csid->supplies);\n"
+                "\t\t\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\t\t\tcsid->res->parent_dev_ops->put(camss, csid->id);\n"
+                "\t\t\t\t\treturn ret;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t\tpchm30_csid_on |= BIT(csid->id);\n"
+                "\t\t\t} else {\n"
+                "\t\t\t\tcsid_set_clock_rates(csid);\n"
+                "\t\t\t}\n"
+                "\t\t}\n\n"
+                "\t\tcsid->phy.need_vc_update = true;\n\n"
+                "\t\tenable_irq(csid->irq);\n\n"
+                "\t\tret = csid->res->hw_ops->reset(csid);\n"
+                "\t\tif (ret < 0) {\n"
+                "\t\t\tdisable_irq(csid->irq);\n"
+                "\t\t\tcsid->res->parent_dev_ops->put(camss, csid->id);\n"
+                "\t\t\treturn ret;\n"
+                "\t\t}\n\n"
+                "\t\tcsid->res->hw_ops->hw_version(csid);\n"
+                "\t} else {\n"
+                "\t\tdisable_irq(csid->irq);\n"
+                "\t\tcsid->res->parent_dev_ops->put(camss, csid->id);\n"
+                "\t}\n"
+            )
+            if old_cd not in cd_text:
+                raise SystemExit("[FATAL] Could not locate csid_set_power block in camss-csid.c")
+            cd_text = cd_text.replace(old_cd, new_cd, 1)
+            csid_c.write_text(cd_text, encoding="utf-8")
+            print("[PASS] Patched drivers/media/platform/qcom/camss/camss-csid.c (keep clocks warm across close(vfd))")
+
+    csiphy_c = kernel_dir / "drivers/media/platform/qcom/camss/camss-csiphy.c"
+    if csiphy_c.is_file():
+        cp_text = csiphy_c.read_text(encoding="utf-8")
+        if "pchm30_csiphy_clk_keep" not in cp_text:
+            old_cp = (
+                "\t\tret = pm_runtime_resume_and_get(dev);\n"
+                "\t\tif (ret < 0)\n"
+                "\t\t\treturn ret;\n\n"
+                "\t\tret = csiphy_set_clock_rates(csiphy);\n"
+                "\t\tif (ret < 0) {\n"
+                "\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\treturn ret;\n"
+                "\t\t}\n\n"
+                "\t\tret = camss_enable_clocks(csiphy->nclocks, csiphy->clock, dev);\n"
+                "\t\tif (ret < 0) {\n"
+                "\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\treturn ret;\n"
+                "\t\t}\n\n"
+                "\t\tenable_irq(csiphy->irq);\n\n"
+                "\t\tcsiphy->res->hw_ops->reset(csiphy);\n\n"
+                "\t\tcsiphy->res->hw_ops->hw_version_read(csiphy, dev);\n"
+                "\t} else {\n"
+                "\t\tdisable_irq(csiphy->irq);\n\n"
+                "\t\tcamss_disable_clocks(csiphy->nclocks, csiphy->clock);\n\n"
+                "\t\tpm_runtime_put_sync(dev);\n"
+                "\t}\n"
+            )
+            new_cp = (
+                "\t\t/* pchm30_csiphy_clk_keep: keep CSIPHY clocks warm on SM6125 so close(vfd) never resets SoC */\n"
+                "\t\t{\n"
+                "\t\t\tstatic unsigned long pchm30_csiphy_on;\n"
+                "\t\t\tif (!(pchm30_csiphy_on & BIT(csiphy->id))) {\n"
+                "\t\t\t\tret = pm_runtime_resume_and_get(dev);\n"
+                "\t\t\t\tif (ret < 0)\n"
+                "\t\t\t\t\treturn ret;\n"
+                "\t\t\t\tret = csiphy_set_clock_rates(csiphy);\n"
+                "\t\t\t\tif (ret < 0) {\n"
+                "\t\t\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\t\t\treturn ret;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t\tret = camss_enable_clocks(csiphy->nclocks, csiphy->clock, dev);\n"
+                "\t\t\t\tif (ret < 0) {\n"
+                "\t\t\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\t\t\treturn ret;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t\tpchm30_csiphy_on |= BIT(csiphy->id);\n"
+                "\t\t\t} else {\n"
+                "\t\t\t\tcsiphy_set_clock_rates(csiphy);\n"
+                "\t\t\t}\n"
+                "\t\t}\n\n"
+                "\t\tenable_irq(csiphy->irq);\n\n"
+                "\t\tcsiphy->res->hw_ops->reset(csiphy);\n\n"
+                "\t\tcsiphy->res->hw_ops->hw_version_read(csiphy, dev);\n"
+                "\t} else {\n"
+                "\t\tdisable_irq(csiphy->irq);\n"
+                "\t}\n"
+            )
+            if old_cp not in cp_text:
+                raise SystemExit("[FATAL] Could not locate csiphy_set_power block in camss-csiphy.c")
+            cp_text = cp_text.replace(old_cp, new_cp, 1)
+            csiphy_c.write_text(cp_text, encoding="utf-8")
+            print("[PASS] Patched drivers/media/platform/qcom/camss/camss-csiphy.c (keep clocks warm across close(vfd))")
 
     # 4c8. Fix CAMSS vfe_put() GDSC teardown order & skip redundant vfe_halt() after clean STREAMOFF:
     vfe_c = kernel_dir / "drivers/media/platform/qcom/camss/camss-vfe.c"

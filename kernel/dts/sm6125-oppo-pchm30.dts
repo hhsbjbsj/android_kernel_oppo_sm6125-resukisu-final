@@ -722,6 +722,55 @@
 		drive-strength = <16>;
 		bias-disable;
 	};
+
+	cam_mclk0_active: cam-mclk0-active-state {
+		pins = "gpio35";
+		function = "cam_mclk";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	cam_mclk1_active: cam-mclk1-active-state {
+		pins = "gpio44";
+		function = "cam_mclk";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	cam_mclk2_active: cam-mclk2-active-state {
+		pins = "gpio34";
+		function = "cam_mclk";
+		drive-strength = <6>;
+		bias-disable;
+	};
+
+	cam_rear_reset_active: cam-rear-reset-active-state {
+		pins = "gpio46";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_rear2_reset_active: cam-rear2-reset-active-state {
+		pins = "gpio41";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_front_reset_active: cam-front-reset-active-state {
+		pins = "gpio48";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
+
+	cam_mipi_mux_active: cam-mipi-mux-active-state {
+		pins = "gpio27";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
 };
 
 &ufs_mem_hc {
@@ -1159,6 +1208,189 @@
 				clock-frequency = <400000>;
 				#address-cells = <1>;
 				#size-cells = <0>;
+
+				hi846: camera@22 {
+					compatible = "hynix,hi846";
+					reg = <0x22>;
+					pinctrl-names = "default";
+					pinctrl-0 = <&cam_mclk1_active &cam_rear2_reset_active &cam_mipi_mux_active>;
+					clocks = <&gcc GCC_CAMSS_MCLK1_CLK>;
+					assigned-clocks = <&gcc GCC_CAMSS_MCLK1_CLK_SRC>;
+					assigned-clock-rates = <24000000>;
+					vddio-supply = <&vreg_l12a>;
+					vdda-supply = <&pm8008_l4>;
+					vddd-supply = <&pm8008_l2>;
+					reset-gpios = <&tlmm 41 GPIO_ACTIVE_LOW>;
+					rotation = <90>;
+					orientation = <1>;
+
+					port {
+						hi846_ep: endpoint {
+							remote-endpoint = <&csiphy0_ep>;
+							data-lanes = <0 1 2 3>;
+							link-frequencies = /bits/ 64 <80000000 200000000>;
+						};
+					};
+				};
+			};
+		};
+
+		camss: camss@5c00000 {
+			compatible = "qcom,sdm660-camss";
+			reg = <0x01628000 0x1000>,
+			      <0x05c00120 0x4>,
+			      <0x01629000 0x1000>,
+			      <0x05c00124 0x4>,
+			      <0x0162a000 0x1000>,
+			      <0x05c00128 0x4>,
+			      <0x05c30000 0x400>,
+			      <0x05c30400 0x400>,
+			      <0x05c30800 0x400>,
+			      <0x05c30c00 0x400>,
+			      <0x05c31000 0xc00>,
+			      <0x05c00020 0x4>,
+			      <0x05c10000 0x4000>,
+			      <0x05c14000 0x4000>;
+			reg-names = "csiphy0",
+				    "csiphy0_clk_mux",
+				    "csiphy1",
+				    "csiphy1_clk_mux",
+				    "csiphy2",
+				    "csiphy2_clk_mux",
+				    "csid0",
+				    "csid1",
+				    "csid2",
+				    "csid3",
+				    "ispif",
+				    "csi_clk_mux",
+				    "vfe0",
+				    "vfe1";
+			interrupts = <GIC_SPI 72 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 73 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 74 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 208 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 209 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 210 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 211 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 212 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 214 IRQ_TYPE_EDGE_RISING>,
+				     <GIC_SPI 215 IRQ_TYPE_EDGE_RISING>;
+			interrupt-names = "csiphy0",
+					  "csiphy1",
+					  "csiphy2",
+					  "csid0",
+					  "csid1",
+					  "csid2",
+					  "csid3",
+					  "ispif",
+					  "vfe0",
+					  "vfe1";
+			power-domains = <&gcc CAMSS_VFE0_GDSC>,
+					<&gcc CAMSS_VFE1_GDSC>,
+					<&gcc CAMSS_TOP_GDSC>;
+			power-domain-names = "vfe0", "vfe1", "top";
+			clocks = <&gcc GCC_CAMSS_TOP_AHB_CLK>,
+				 <&gcc GCC_CAMSS_ISPIF_AHB_CLK>,
+				 <&gcc GCC_CAMERA_AHB_CLK>,
+				 <&gcc GCC_CAMSS_CSI0_AHB_CLK>,
+				 <&gcc GCC_CAMSS_CSI0_CLK>,
+				 <&gcc GCC_CAMSS_CSIPHY0_CLK>,
+				 <&gcc GCC_CAMSS_CSI0PIX_CLK>,
+				 <&gcc GCC_CAMSS_CSI0RDI_CLK>,
+				 <&gcc GCC_CAMSS_CPHY_CSID0_CLK>,
+				 <&gcc GCC_CAMSS_CSI1_AHB_CLK>,
+				 <&gcc GCC_CAMSS_CSI1_CLK>,
+				 <&gcc GCC_CAMSS_CSIPHY1_CLK>,
+				 <&gcc GCC_CAMSS_CSI1PIX_CLK>,
+				 <&gcc GCC_CAMSS_CSI1RDI_CLK>,
+				 <&gcc GCC_CAMSS_CPHY_CSID1_CLK>,
+				 <&gcc GCC_CAMSS_CSI2_AHB_CLK>,
+				 <&gcc GCC_CAMSS_CSI2_CLK>,
+				 <&gcc GCC_CAMSS_CSIPHY2_CLK>,
+				 <&gcc GCC_CAMSS_CSI2PIX_CLK>,
+				 <&gcc GCC_CAMSS_CSI2RDI_CLK>,
+				 <&gcc GCC_CAMSS_CPHY_CSID2_CLK>,
+				 <&gcc GCC_CAMSS_CSI3_AHB_CLK>,
+				 <&gcc GCC_CAMSS_CSI3_CLK>,
+				 <&gcc GCC_CAMSS_CSIPHY2_CLK>,
+				 <&gcc GCC_CAMSS_CSI3PIX_CLK>,
+				 <&gcc GCC_CAMSS_CSI3RDI_CLK>,
+				 <&gcc GCC_CAMSS_CPHY_CSID3_CLK>,
+				 <&gcc GCC_CAMSS_CSI0PHYTIMER_CLK>,
+				 <&gcc GCC_CAMSS_CSI1PHYTIMER_CLK>,
+				 <&gcc GCC_CAMSS_CSI2PHYTIMER_CLK>,
+				 <&gcc GCC_AHB2PHY_CSI_CLK>,
+				 <&gcc GCC_CAMSS_THROTTLE_RT_AXI_CLK>,
+				 <&gcc GCC_CAMSS_VFE0_CLK>,
+				 <&gcc GCC_CAMSS_CSI_VFE0_CLK>,
+				 <&gcc GCC_CAMSS_VFE_VBIF_AHB_CLK>,
+				 <&gcc GCC_CAMSS_VFE0_AHB_CLK>,
+				 <&gcc GCC_CAMSS_VFE_VBIF_AXI_CLK>,
+				 <&gcc GCC_CAMSS_VFE0_STREAM_CLK>,
+				 <&gcc GCC_CAMSS_VFE1_CLK>,
+				 <&gcc GCC_CAMSS_CSI_VFE1_CLK>,
+				 <&gcc GCC_CAMSS_VFE1_AHB_CLK>,
+				 <&gcc GCC_CAMSS_VFE1_STREAM_CLK>;
+			clock-names = "top_ahb",
+				      "ispif_ahb",
+				      "ahb",
+				      "csi0_ahb",
+				      "csi0",
+				      "csi0_phy",
+				      "csi0_pix",
+				      "csi0_rdi",
+				      "cphy_csid0",
+				      "csi1_ahb",
+				      "csi1",
+				      "csi1_phy",
+				      "csi1_pix",
+				      "csi1_rdi",
+				      "cphy_csid1",
+				      "csi2_ahb",
+				      "csi2",
+				      "csi2_phy",
+				      "csi2_pix",
+				      "csi2_rdi",
+				      "cphy_csid2",
+				      "csi3_ahb",
+				      "csi3",
+				      "csi3_phy",
+				      "csi3_pix",
+				      "csi3_rdi",
+				      "cphy_csid3",
+				      "csiphy0_timer",
+				      "csiphy1_timer",
+				      "csiphy2_timer",
+				      "csiphy_ahb2crif",
+				      "throttle_axi",
+				      "vfe0",
+				      "csi_vfe0",
+				      "vfe_ahb",
+				      "vfe0_ahb",
+				      "vfe_axi",
+				      "vfe0_stream",
+				      "vfe1",
+				      "csi_vfe1",
+				      "vfe1_ahb",
+				      "vfe1_stream";
+			vdda-supply = <&vreg_l18a>;
+			vdd_sec-supply = <&vreg_l18a>;
+			iommus = <&apps_smmu 0x420 0x0>;
+			status = "okay";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					csiphy0_ep: endpoint {
+						clock-lanes = <7>;
+						data-lanes = <0 1 2 3>;
+						remote-endpoint = <&hi846_ep>;
+					};
+				};
 			};
 		};
 

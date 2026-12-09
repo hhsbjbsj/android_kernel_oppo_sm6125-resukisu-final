@@ -411,7 +411,11 @@ mount -t overlay overlay -o lowerdir=/vendor/lib/hw,upperdir=/dev/ovl32/upper,wo
 chmod 0755 /vendor/lib64/hw /vendor/lib/hw 2>/dev/null
 if [ -f /dev/hal612/audio_policy_pchm30.xml ]; then
     chmod 0644 /dev/hal612/audio_policy_pchm30.xml
-    mount -o bind /dev/hal612/audio_policy_pchm30.xml /vendor/etc/audio_policy_configuration.xml 2>/dev/kmsg
+    for ap_dst in /vendor/etc/audio_policy_configuration.xml \
+                  /vendor/etc/audio/audio_policy_configuration.xml \
+                  /system_ext/etc/pchm30/audio_policy_configuration.xml; do
+        [ -f "$ap_dst" ] && mount -o bind /dev/hal612/audio_policy_pchm30.xml "$ap_dst" 2>/dev/kmsg
+    done
 fi
 # Whiteout legacy 4.14 HIDL soundtrigger in pure RAM overlayfs (replaced by AIDL soundtrigger3 stub)
 rm -f /vendor/lib/hw/*soundtrigger* /vendor/lib64/hw/*soundtrigger* /vendor/lib/hw/*sound_trigger* /vendor/lib64/hw/*sound_trigger* 2>/dev/null

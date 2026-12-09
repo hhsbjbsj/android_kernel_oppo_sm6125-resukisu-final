@@ -366,6 +366,17 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                 q6afe_c.write_text(q6_text, encoding="utf-8")
                 print("[PASS] Patched sound/soc/qcom/qdsp6/q6afe.c with clock failure diagnostic log")
 
+    # 4c6. Fix upstream Linux 6.12 CAMSS_660 ISPIF allocation omission in drivers/media/platform/qcom/camss/camss.c
+    #      msm_ispif_subdev_init() expects camss->ispif allocated whenever res->ispif_res is non-NULL (incl. CAMSS_660).
+    camss_c = kernel_dir / "drivers/media/platform/qcom/camss/camss.c"
+    if camss_c.is_file():
+        cm_text = camss_c.read_text(encoding="utf-8")
+        old_ispif = "\tif (camss->res->version == CAMSS_8x16 ||\n\t    camss->res->version == CAMSS_8x96) {"
+        if old_ispif in cm_text:
+            cm_text = cm_text.replace(old_ispif, "\tif (camss->res->ispif_res) {", 1)
+            camss_c.write_text(cm_text, encoding="utf-8")
+            print("[PASS] Patched drivers/media/platform/qcom/camss/camss.c to allocate ISPIF for CAMSS_660")
+
     # 4d. Allow Android 17 wificond NL80211_CMD_TRIGGER_SCAN on WCN3990 ath10k_snoc:
     #     gracefully strip NL80211_SCAN_FLAG_RANDOM_ADDR when wiphy lacks random-MAC scan feature instead of -EOPNOTSUPP (95)!
     nl80211_c = kernel_dir / "net/wireless/nl80211.c"

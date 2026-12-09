@@ -185,12 +185,12 @@ on early-init
     setprop pm.dexopt.first-boot assume-verified
     setprop pm.dexopt.boot-after-ota assume-verified
     setprop pm.dexopt.boot-after-mainline-update assume-verified
-    # Route SurfaceFlinger RenderEngine & HWUI to Mesa Turnip Vulkan 1.3 (Adreno 610)
-    # and all OpenGL ES apps to built-in Android 17 ANGLE (over Turnip Vulkan)
+    # Route SurfaceFlinger RenderEngine to Mesa Turnip Vulkan 1.3 (Adreno 610),
+    # and app HWUI / OpenGL ES to built-in Android 17 ANGLE (single-queue over Turnip Vulkan 1.3)
     setprop debug.renderengine.backend skiavkthreaded
     setprop persist.graphics.egl angle
-    setprop debug.hwui.renderer skiavk
-    setprop ro.hwui.use_vulkan true
+    setprop debug.hwui.renderer skiagl
+    setprop ro.hwui.use_vulkan false
     setprop debug.sf.disable_backpressure 1
     setprop debug.sf.latch_unsignaled 1
     setprop ro.surface_flinger.use_color_management false
@@ -214,6 +214,9 @@ on boot
 on property:sys.usb.configfs=1
     setprop sys.usb.controller 4e00000.dwc3
     setprop persist.sys.usb.config adb
+    setprop sys.usb.config adb
+
+on property:sys.usb.config=none
     setprop sys.usb.config adb
 
 service keymaster-4-0 /system/bin/drmserver
@@ -262,8 +265,8 @@ SETUP_FW_EARLY_SH = """\
 #    fs-verity, SELinux xattrs, and installd inode tracking — all strictly in RAM!
 mkdir -p /dev/ramdata_backing /dev/block 2>/dev/null
 chmod 0755 /dev/ramdata_backing /dev/block 2>/dev/null
-if mount -t tmpfs -o mode=0755,size=1600M tmpfs /dev/ramdata_backing 2>/dev/kmsg; then
-    truncate -s 1536M /dev/ramdata_backing/data.img
+if mount -t tmpfs -o mode=0755,size=3200M tmpfs /dev/ramdata_backing 2>/dev/kmsg; then
+    truncate -s 3072M /dev/ramdata_backing/data.img
     /system/bin/mke2fs -t ext4 -b 4096 -I 256 -O verity -F -q /dev/ramdata_backing/data.img 2>/dev/kmsg || \
         /system/bin/mke2fs -t ext4 -b 4096 -I 256 -F -q /dev/ramdata_backing/data.img 2>/dev/kmsg
     [ -e /dev/loop-control ] || mknod /dev/loop-control c 10 237 2>/dev/null

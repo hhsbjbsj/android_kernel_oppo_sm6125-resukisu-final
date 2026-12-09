@@ -209,7 +209,11 @@ int main(int argc, char** argv) {
         return nullptr;
     };
 
-    const Entity* sensor = find_ent("hi846");
+    bool want_front = (argc > 4 && strcmp(argv[4], "front") == 0);
+    const Entity* hi846  = find_ent("hi846");
+    const Entity* s5k    = find_ent("s5k3p9sp");
+    const Entity* sensor = want_front ? s5k : hi846;
+    const Entity* other  = want_front ? hi846 : s5k;
     if (!sensor) sensor = find_ent("ov8856");
     const Entity* csiphy = find_ent("msm_csiphy0");
     const Entity* csid   = find_ent("msm_csid0");
@@ -224,7 +228,9 @@ int main(int argc, char** argv) {
     }
 
     // Query sensor current format & optionally enable test pattern
-    uint32_t W = 1632, H = 1224, CODE = MEDIA_BUS_FMT_SGBRG10_1X10;
+    uint32_t W = want_front ? 2320 : 1632;
+    uint32_t H = want_front ? 1744 : 1224;
+    uint32_t CODE = want_front ? MEDIA_BUS_FMT_SRGGB10_1X10 : MEDIA_BUS_FMT_SGBRG10_1X10;
     {
         int sfd = open(sensor->devpath.c_str(), O_RDWR);
         if (sfd >= 0) {
@@ -245,8 +251,7 @@ int main(int argc, char** argv) {
                 int tr = xioctl(sfd, VIDIOC_S_CTRL, &ctrl);
                 printf("Set sensor test_pattern=%d -> rc=%d (%s)\n", testpat, tr, tr < 0 ? strerror(errno) : "OK");
             }
-            // Boost exposure & gain slightly for indoor visibility
-            struct v4l2_control exp_c{V4L2_CID_EXPOSURE, 2000};
+            struct v4l2_control exp_c{V4L2_CID_EXPOSURE, want_front ? 1200 : 2000};
             xioctl(sfd, VIDIOC_S_CTRL, &exp_c);
             struct v4l2_control gain_c{V4L2_CID_ANALOGUE_GAIN, 128};
             xioctl(sfd, VIDIOC_S_CTRL, &gain_c);
@@ -254,7 +259,8 @@ int main(int argc, char** argv) {
         }
     }
 
-    printf("\n=== Configuring Media Links ===\n");
+    printf("\n=== Configuring Media Links (%s) ===\n", want_front ? "FRONT s5k3p9sp" : "REAR hi846");
+    if (other) setup_link(mfd, *other, 0, *csiphy, 0, false);
     setup_link(mfd, *sensor, 0, *csiphy, 0, true);
     setup_link(mfd, *csiphy, 1, *csid,   0, true);
     setup_link(mfd, *csid,   1, *ispif,  0, true);
@@ -292,7 +298,7 @@ int main(int argc, char** argv) {
     vf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
     vf.fmt.pix_mp.width = W;
     vf.fmt.pix_mp.height = H;
-    vf.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_SGBRG10P;
+    vf.fmt.pix_mp.pixelformat = (CODE == MEDIA_BUS_FMT_SRGGB10_1X10) ? V4L2_PIX_FMT_SRGGB10P : V4L2_PIX_FMT_SGBRG10P;
     vf.fmt.pix_mp.field = V4L2_FIELD_NONE;
     vf.fmt.pix_mp.num_planes = 1;
     if (xioctl(vfd, VIDIOC_S_FMT, &vf) < 0) {

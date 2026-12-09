@@ -457,16 +457,25 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             hi846_c.write_text(h_text, encoding="utf-8")
             print("[PASS] Patched drivers/media/i2c/hi846.c (reset pulse + 5ms delay + 4-lane default + set_ctrl ret=0)")
 
-    # 4c8. Fix CAMSS vfe_put() GDSC teardown order: power off child VFE GDSC before parent CAMSS_TOP_GDSC
+    # 4c8. Fix CAMSS vfe_put() GDSC teardown order & skip redundant vfe_halt() after clean STREAMOFF:
     vfe_c = kernel_dir / "drivers/media/platform/qcom/camss/camss-vfe.c"
     if vfe_c.is_file():
         v_text = vfe_c.read_text(encoding="utf-8")
         old_vput = (
+            "\t\tif (vfe->was_streaming) {\n"
+            "\t\t\tvfe->was_streaming = 0;\n"
+            "\t\t\tvfe->res->hw_ops->vfe_halt(vfe);\n"
+            "\t\t}\n"
             "\t\tcamss_disable_clocks(vfe->nclocks, vfe->clock);\n"
             "\t\tpm_runtime_put_sync(vfe->camss->dev);\n"
             "\t\tvfe->res->hw_ops->pm_domain_off(vfe);\n"
         )
         new_vput = (
+            "\t\tif (vfe->was_streaming) {\n"
+            "\t\t\tvfe->was_streaming = 0;\n"
+            "\t\t\tif (vfe->stream_count > 0)\n"
+            "\t\t\t\tvfe->res->hw_ops->vfe_halt(vfe);\n"
+            "\t\t}\n"
             "\t\tcamss_disable_clocks(vfe->nclocks, vfe->clock);\n"
             "\t\tvfe->res->hw_ops->pm_domain_off(vfe);\n"
             "\t\tpm_runtime_put_sync(vfe->camss->dev);\n"
@@ -474,10 +483,10 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
         if old_vput in v_text:
             v_text = v_text.replace(old_vput, new_vput, 1)
             vfe_c.write_text(v_text, encoding="utf-8")
-            print("[PASS] Patched drivers/media/platform/qcom/camss/camss-vfe.c vfe_put() GDSC order")
+            print("[PASS] Patched drivers/media/platform/qcom/camss/camss-vfe.c vfe_put() GDSC order + stream_count guard")
 
-    # 4c9. Prevent SM6125 Camera NoC/SMMU TBU bus-hang hard reset when CAMSS GDSCs collapse on close(/dev/video0):
-    #      keep camss_top_gdsc / camss_vfe0_gdsc / camss_vfe1_gdsc out of hard collapse (clocks & sensor power still gate off).
+    # 4c9. Prevent SM6125 Camera NoC/AHB2PHY/PLL hard reset on close(/dev/video0):
+    #      keep CAMSS GDSCs ALWAYS_ON and mark shared AHB2PHY_CSI / CAMSS AHB / GPLL4 / GPLL5 critical.
     gcc_c = kernel_dir / "drivers/clk/qcom/gcc-sm6125.c"
     if gcc_c.is_file():
         g_text = gcc_c.read_text(encoding="utf-8")
@@ -502,8 +511,36 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                 if old_g not in g_text:
                     raise SystemExit(f"[FATAL] Could not locate {gname} in drivers/clk/qcom/gcc-sm6125.c")
                 g_text = g_text.replace(old_g, new_g, 1)
+
+            crit_repls = [
+                (
+                    '\t\t\t.name = "gcc_ahb2phy_csi_clk",\n\t\t\t.ops = &clk_branch2_ops,\n',
+                    '\t\t\t.name = "gcc_ahb2phy_csi_clk",\n\t\t\t.flags = CLK_IS_CRITICAL,\n\t\t\t.ops = &clk_branch2_ops,\n',
+                ),
+                (
+                    '\t\t\t.name = "gcc_camss_top_ahb_clk",\n\t\t\t.parent_hws = (const struct clk_hw*[]){\n\t\t\t\t&gcc_camss_ahb_clk_src.clkr.hw,\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.flags = CLK_SET_RATE_PARENT,\n',
+                    '\t\t\t.name = "gcc_camss_top_ahb_clk",\n\t\t\t.parent_hws = (const struct clk_hw*[]){\n\t\t\t\t&gcc_camss_ahb_clk_src.clkr.hw,\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.flags = CLK_SET_RATE_PARENT | CLK_IS_CRITICAL,\n',
+                ),
+                (
+                    '\t\t\t.name = "gcc_camss_ispif_ahb_clk",\n\t\t\t.parent_hws = (const struct clk_hw*[]){\n\t\t\t\t&gcc_camss_ahb_clk_src.clkr.hw,\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.flags = CLK_SET_RATE_PARENT,\n',
+                    '\t\t\t.name = "gcc_camss_ispif_ahb_clk",\n\t\t\t.parent_hws = (const struct clk_hw*[]){\n\t\t\t\t&gcc_camss_ahb_clk_src.clkr.hw,\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.flags = CLK_SET_RATE_PARENT | CLK_IS_CRITICAL,\n',
+                ),
+                (
+                    '\t\t\t.name = "gpll4_out_main",\n\t\t\t.parent_data = &(const struct clk_parent_data){\n\t\t\t\t.fw_name = "bi_tcxo",\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.ops = &clk_alpha_pll_ops,\n',
+                    '\t\t\t.name = "gpll4_out_main",\n\t\t\t.parent_data = &(const struct clk_parent_data){\n\t\t\t\t.fw_name = "bi_tcxo",\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.flags = CLK_IS_CRITICAL,\n\t\t\t.ops = &clk_alpha_pll_ops,\n',
+                ),
+                (
+                    '\t\t\t.name = "gpll5_out_main",\n\t\t\t.parent_data = &(const struct clk_parent_data){\n\t\t\t\t.fw_name = "bi_tcxo",\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.ops = &clk_alpha_pll_ops,\n',
+                    '\t\t\t.name = "gpll5_out_main",\n\t\t\t.parent_data = &(const struct clk_parent_data){\n\t\t\t\t.fw_name = "bi_tcxo",\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.flags = CLK_IS_CRITICAL,\n\t\t\t.ops = &clk_alpha_pll_ops,\n',
+                ),
+            ]
+            for old_c, new_c in crit_repls:
+                if old_c not in g_text:
+                    raise SystemExit(f"[FATAL] Could not locate critical clock block in gcc-sm6125.c: {old_c[:60]!r}")
+                g_text = g_text.replace(old_c, new_c, 1)
+
             gcc_c.write_text(g_text, encoding="utf-8")
-            print("[PASS] Patched drivers/clk/qcom/gcc-sm6125.c CAMSS GDSCs (ALWAYS_ON to prevent NoC collapse reset)")
+            print("[PASS] Patched drivers/clk/qcom/gcc-sm6125.c (CAMSS GDSCs ALWAYS_ON + AHB2PHY_CSI/CAMSS_AHB/GPLL4/GPLL5 CRITICAL)")
 
     # 4d. Allow Android 17 wificond NL80211_CMD_TRIGGER_SCAN on WCN3990 ath10k_snoc:
     #     gracefully strip NL80211_SCAN_FLAG_RANDOM_ADDR when wiphy lacks random-MAC scan feature instead of -EOPNOTSUPP (95)!

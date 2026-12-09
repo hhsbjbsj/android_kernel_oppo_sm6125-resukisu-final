@@ -131,6 +131,14 @@ def patch_vendor_manifest(xml_text: str) -> bytes:
             <instance>default</instance>
         </interface>
     </hal>
+    <hal format="aidl">
+        <name>android.hardware.camera.provider</name>
+        <version>3</version>
+        <interface>
+            <name>ICameraProvider</name>
+            <instance>internal/0</instance>
+        </interface>
+    </hal>
 """
     if "</manifest>" not in patched:
         raise SystemExit("[FATAL] </manifest> not found in vendor manifest")
@@ -220,6 +228,7 @@ on init
     start pchm30_drm_allocator
     start pchm30_soft_soundtrigger
     start pchm30_bt_hci
+    start pchm30_cam_provider
 
 on post-fs
     stop vendor.qrtr-ns
@@ -329,6 +338,13 @@ service pchm30_bt_hci /dev/hal612/pchm30_bt_hci
     class hal
     user root
     group bluetooth net_bt_admin system
+    seclabel u:r:init:s0
+    stdio_to_kmsg
+
+service pchm30_cam_provider /dev/hal612/pchm30_cam_provider
+    class hal
+    user root
+    group camera system graphics drmrpc
     seclabel u:r:init:s0
     stdio_to_kmsg
 
@@ -658,6 +674,9 @@ def main() -> None:
     bt_hci_bin = args.gfx_hal_dir / "pchm30_bt_hci"
     if bt_hci_bin.is_file():
         add_file("hal612/pchm30_bt_hci", bt_hci_bin.read_bytes(), 0o100755)
+    cam_prov_bin = args.gfx_hal_dir / "pchm30_cam_provider"
+    if cam_prov_bin.is_file():
+        add_file("hal612/pchm30_cam_provider", cam_prov_bin.read_bytes(), 0o100755)
     audio64_so = args.gfx_hal_dir / "audio.primary.trinket.arm64.so"
     audio32_so = args.gfx_hal_dir / "audio.primary.trinket.arm32.so"
     if audio64_so.is_file():

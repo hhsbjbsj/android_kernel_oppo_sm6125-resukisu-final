@@ -166,6 +166,8 @@ static void save_ppm_sgbrg(const uint16_t* raw, uint32_t w, uint32_t h, const ch
 }
 
 int main(int argc, char** argv) {
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    setvbuf(stderr, nullptr, _IONBF, 0);
     const char* media_dev = (argc > 1) ? argv[1] : "/dev/media0";
     int nframes = (argc > 2) ? atoi(argv[2]) : 8;
     int testpat = (argc > 3) ? atoi(argv[3]) : 0;

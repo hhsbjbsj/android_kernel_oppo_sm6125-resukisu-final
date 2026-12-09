@@ -27,9 +27,10 @@ jobs:
             meson ninja-build python3-mako python3-yaml python3-packaging \
             flex bison byacc glslang-tools patchelf pkg-config ccache cmake
 
-      - name: Clone Mesa stable release (25.0.x)
+      - name: Clone libdrm & Mesa stable release (25.0.x)
         run: |
           set -euo pipefail
+          git clone --depth=1 --branch libdrm-2.4.124 https://gitlab.freedesktop.org/mesa/drm.git /tmp/libdrm
           TAG="$(git ls-remote --tags https://gitlab.freedesktop.org/mesa/mesa.git 'refs/tags/mesa-25.0.*' \
             | awk '{print $2}' | sed 's|refs/tags/||' | grep -v '\^{}' | sort -V | tail -n 1)"
           if [ -z "$TAG" ]; then
@@ -37,12 +38,8 @@ jobs:
           fi
           echo "Using Mesa tag: $TAG"
           git clone --depth=1 --branch "$TAG" https://gitlab.freedesktop.org/mesa/mesa.git /tmp/mesa
-          echo "=== u_gralloc_fallback.c ==="
-          cat /tmp/mesa/src/util/u_gralloc/u_gralloc_fallback.c || true
-          echo "=== u_gralloc.c ==="
-          head -n 80 /tmp/mesa/src/util/u_gralloc/u_gralloc.c || true
 
-      - name: Build Mesa Turnip (ARM64 + ARM32, Freedreno MSM KMD) & vk_probe
+      - name: Build static libdrm + Mesa Turnip (ARM64 + ARM32, Freedreno MSM KMD) & vk_probe
         run: |
           set -euo pipefail
           NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
@@ -64,14 +61,15 @@ jobs:
             -static-libstdc++ userspace/pchm30_vk_probe/main.cpp -ldl \
             -o out/stage5c_mesa/pchm30_vk_probe
 
-          # Helper to build Mesa Turnip for a given arch
           build_arch() {
             local ARCH="$1"
             local TRIPLE="$2"
             local CPU_FAMILY="$3"
             local CPU="$4"
             local CROSS="/tmp/android-${ARCH}.txt"
-            local BDIR="/tmp/mesa-build-${ARCH}"
+            local SYSROOT="/tmp/sysroot-${ARCH}"
+            local DRM_BDIR="/tmp/libdrm-build-${ARCH}"
+            local MESA_BDIR="/tmp/mesa-build-${ARCH}"
 
             cat > "$CROSS" <<EOF
 [binaries]
@@ -82,10 +80,13 @@ strip = '${TOOLCHAIN}/llvm-strip'
 pkg-config = '/usr/bin/pkg-config'
 
 [built-in options]
-c_args = ['-Wno-error=incompatible-function-pointer-types', '-Wno-error=int-conversion']
-cpp_args = ['-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-static-libstdc++']
+c_args = ['-fPIC', '-Wno-error=incompatible-function-pointer-types', '-Wno-error=int-conversion']
+cpp_args = ['-fPIC', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-static-libstdc++']
 c_link_args = ['-static-libstdc++']
 cpp_link_args = ['-static-libstdc++']
+
+[properties]
+pkg_config_libdir = ['${SYSROOT}/lib/pkgconfig']
 
 [host_machine]
 system = 'android'
@@ -94,10 +95,36 @@ cpu = '${CPU}'
 endian = 'little'
 EOF
 
-            meson setup "$BDIR" /tmp/mesa \
+            echo "=== Building static libdrm (${ARCH}) ==="
+            meson setup "$DRM_BDIR" /tmp/libdrm \
+              --cross-file "$CROSS" \
+              --prefix="$SYSROOT" \
+              --libdir=lib \
+              --buildtype=release \
+              -Ddefault_library=static \
+              -Dintel=disabled \
+              -Dradeon=disabled \
+              -Damdgpu=disabled \
+              -Dnouveau=disabled \
+              -Dvmwgfx=disabled \
+              -Dfreedreno=enabled \
+              -Dfreedreno-kgsl=false \
+              -Dvc4=disabled \
+              -Detnaviv=disabled \
+              -Dtegra=disabled \
+              -Dexynos=disabled \
+              -Domap=disabled \
+              -Dcairo-tests=disabled \
+              -Dman-pages=disabled \
+              -Dvalgrind=disabled \
+              -Dtests=false \
+              -Dinstall-test-programs=false
+            ninja -C "$DRM_BDIR" -j"$(nproc)" install
+
+            echo "=== Building Mesa Turnip (${ARCH}, Freedreno MSM KMD) ==="
+            meson setup "$MESA_BDIR" /tmp/mesa \
               --cross-file "$CROSS" \
               --buildtype=release \
-              --force-fallback-for=libdrm \
               -Dplatforms=android \
               -Dplatform-sdk-version="${API}" \
               -Dandroid-stub=true \
@@ -110,30 +137,11 @@ EOF
               -Dgles1=disabled \
               -Dgles2=disabled \
               -Dopengl=false \
-              -Dshared-glapi=disabled \
               -Dllvm=disabled \
-              -Dzstd=disabled \
-              -Dlibdrm:default_library=static \
-              -Dlibdrm:intel=disabled \
-              -Dlibdrm:radeon=disabled \
-              -Dlibdrm:amdgpu=disabled \
-              -Dlibdrm:nouveau=disabled \
-              -Dlibdrm:vmwgfx=disabled \
-              -Dlibdrm:freedreno=enabled \
-              -Dlibdrm:freedreno-kgsl=false \
-              -Dlibdrm:vc4=disabled \
-              -Dlibdrm:etnaviv=disabled \
-              -Dlibdrm:tegra=disabled \
-              -Dlibdrm:exynos=disabled \
-              -Dlibdrm:omap=disabled \
-              -Dlibdrm:cairo-tests=disabled \
-              -Dlibdrm:man-pages=disabled \
-              -Dlibdrm:valgrind=disabled \
-              -Dlibdrm:tests=false \
-              -Dlibdrm:install-test-programs=false
+              -Dzstd=disabled
 
-            ninja -C "$BDIR" -j"$(nproc)" src/freedreno/vulkan/libvulkan_freedreno.so
-            cp "$BDIR/src/freedreno/vulkan/libvulkan_freedreno.so" "out/stage5c_mesa/vulkan.adreno.${ARCH}.so"
+            ninja -C "$MESA_BDIR" -j"$(nproc)" src/freedreno/vulkan/libvulkan_freedreno.so
+            cp "$MESA_BDIR/src/freedreno/vulkan/libvulkan_freedreno.so" "out/stage5c_mesa/vulkan.adreno.${ARCH}.so"
             "${TOOLCHAIN}/llvm-strip" --strip-unneeded "out/stage5c_mesa/vulkan.adreno.${ARCH}.so"
             patchelf --set-soname vulkan.adreno.so "out/stage5c_mesa/vulkan.adreno.${ARCH}.so"
             echo "=== ${ARCH} ELF dynamic deps ==="

@@ -71,7 +71,12 @@ def build_cpio_newc(entries: list[tuple[dict, bytes]]) -> bytes:
 def patch_vendor_manifest(xml_text: str) -> bytes:
     def strip_hal(match: re.Match[str]) -> str:
         block = match.group(0)
-        if "android.hardware.keymaster" in block or "android.hardware.gatekeeper" in block:
+        if (
+            "android.hardware.keymaster" in block
+            or "android.hardware.gatekeeper" in block
+            or "android.hardware.soundtrigger" in block
+            or "android.hardware.camera.provider" in block
+        ):
             return ""
         return block
 
@@ -102,6 +107,14 @@ def patch_vendor_manifest(xml_text: str) -> bytes:
         <version>1</version>
         <interface>
             <name>ISharedSecret</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.soundtrigger3</name>
+        <version>3</version>
+        <interface>
+            <name>ISoundTriggerHw</name>
             <instance>default</instance>
         </interface>
     </hal>
@@ -168,6 +181,10 @@ on early-init
     setprop sys.usb.controller 4e00000.dwc3
     # Linux 6.12 removed /dev/ashmem -> enable native memfd_create() for SystemServer & apps
     setprop sys.use_memfd true
+    # Skip slow 7-minute first-boot verify dex2oat on pure-RAM tmpfs /data
+    setprop pm.dexopt.first-boot assume-verified
+    setprop pm.dexopt.boot-after-ota assume-verified
+    setprop pm.dexopt.boot-after-mainline-update assume-verified
     # Route SurfaceFlinger RenderEngine & HWUI to Mesa Turnip Vulkan 1.3 (Adreno 610)
     # and all OpenGL ES apps to built-in Android 17 ANGLE (over Turnip Vulkan)
     setprop debug.renderengine.backend skiavkthreaded
@@ -183,9 +200,16 @@ on init
     start keymaster-4-0
     start pchm30_drm_allocator
     start pchm30_drm_hwc3
+    start pchm30_soft_soundtrigger
 
 on post-fs
     start pchm30_qcom_daemons
+
+on post-fs-data
+    exec - root root -- /system/bin/sh /dev/hal612/fix_ram_data.sh
+
+on boot
+    exec - root root -- /system/bin/sh /dev/hal612/fix_ram_data.sh
 
 on property:sys.usb.configfs=1
     setprop sys.usb.controller 4e00000.dwc3
@@ -213,6 +237,13 @@ service pchm30_drm_hwc3 /dev/hal612/pchm30_drm_hwc3
     seclabel u:r:init:s0
     stdio_to_kmsg
     onrestart restart surfaceflinger
+
+service pchm30_soft_soundtrigger /dev/hal612/pchm30_soft_soundtrigger
+    class early_hal
+    user root
+    group system audio
+    seclabel u:r:init:s0
+    stdio_to_kmsg
 
 service pchm30_qcom_daemons /system/bin/sh /dev/hal612/start_qcom_daemons.sh
     class core
@@ -243,9 +274,15 @@ if [ -f /dev/hal612/stage5c_mapper32.so ]; then
     cp /dev/hal612/stage5c_mapper32.so /dev/ovl32/upper/mapper.pchm30.so
     chmod 0755 /dev/ovl32/upper/mapper.pchm30.so
 fi
+if [ -f /dev/hal612/stage5c_vulkan32.so ]; then
+    cp /dev/hal612/stage5c_vulkan32.so /dev/ovl32/upper/vulkan.adreno.so
+    chmod 0755 /dev/ovl32/upper/vulkan.adreno.so
+fi
 mount -t overlay overlay -o lowerdir=/vendor/lib64/hw,upperdir=/dev/ovl64/upper,workdir=/dev/ovl64/work /vendor/lib64/hw 2>/dev/kmsg
 mount -t overlay overlay -o lowerdir=/vendor/lib/hw,upperdir=/dev/ovl32/upper,workdir=/dev/ovl32/work /vendor/lib/hw 2>/dev/kmsg
 chmod 0755 /vendor/lib64/hw /vendor/lib/hw 2>/dev/null
+# Whiteout legacy 4.14 HIDL soundtrigger in pure RAM overlayfs (replaced by AIDL soundtrigger3 stub)
+rm -f /vendor/lib/hw/*soundtrigger* /vendor/lib64/hw/*soundtrigger* /vendor/lib/hw/*sound_trigger* /vendor/lib64/hw/*sound_trigger* 2>/dev/null
 echo "[pchm30_setup_fw_early] overlay64/32 mounted: $(ls /vendor/lib64/hw/mapper.pchm30.so /vendor/lib64/hw/vulkan.adreno.so 2>&1)" > /dev/kmsg
 
 # 2. Stage GPU (a630_sqe.fw, a610_zap.*) & Touch (FW_NF_NT36525B_BOE.bin) firmware symlinks
@@ -261,6 +298,24 @@ cp /dev/hal612/board-2.bin    /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev
 echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
 chmod 0666 /dev/dri/card1 /dev/dri/renderD128 2>/dev/null
 chmod 0666 /sys/class/backlight/*/brightness 2>/dev/null
+exit 0
+""".encode("utf-8")
+
+
+FIX_RAM_DATA_SH = """\
+#!/system/bin/sh
+# On pure-RAM tmpfs /data, FBE vold init_user0 skips creating *_de/0 and *_ce/0
+# and init.rc leaves parent dirs 0511/0550. Create them cleanly BEFORE installd & PackageManager!
+for p in /data/user /data/user_de /data/system_de /data/system_ce /data/misc_de /data/misc_ce /data/vendor_de /data/vendor_ce; do
+    mkdir -p "$p" 2>/dev/null
+    chmod 0711 "$p" 2>/dev/null
+done
+for d in /data/data /data/user/0 /data/user_de/0 /data/system_de/0 /data/system_ce/0 /data/misc_de/0 /data/misc_ce/0 /data/vendor_de/0 /data/vendor_ce/0; do
+    mkdir -p "$d" 2>/dev/null
+    chown 1000:1000 "$d" 2>/dev/null
+    chmod 0771 "$d" 2>/dev/null
+done
+echo "[pchm30_fix_ram_data] user_de/0 & ce/0 ready: $(ls -ld /data/user_de/0 /data/system_de/0 /data/system_ce/0 2>&1)" > /dev/kmsg
 exit 0
 """.encode("utf-8")
 
@@ -398,19 +453,22 @@ def main() -> None:
     add_file("hal612/pchm30_soft_keymint", args.soft_keymint.read_bytes(), 0o100755)
     add_file("hal612/stage5c.rc", STAGE5C_RC, 0o100644)
     add_file("hal612/setup_fw_early.sh", SETUP_FW_EARLY_SH, 0o100755)
+    add_file("hal612/fix_ram_data.sh", FIX_RAM_DATA_SH, 0o100755)
     add_file("hal612/empty.rc", EMPTY_RC, 0o100644)
     add_file("hal612/start_qcom_daemons.sh", START_QCOM_DAEMONS_SH, 0o100755)
     add_file("hal612/bind_mounts.txt", BIND_MOUNTS_TXT, 0o100644)
     add_file("hal612/adb_keys", args.adbkey_pub.read_bytes(), 0o100644)
 
-    # Open-source Mesa Turnip (ARM64) & DRM Gralloc5 (AIMapper V5 ARM64+ARM32)
+    # Open-source Mesa Turnip (ARM64 + ARM32) & DRM Gralloc5 (AIMapper V5 ARM64+ARM32)
     # Named stage5c_* so init.c does NOT mount overlayfs before switch_root (MS_MOVE);
     # setup_fw_early.sh mounts /vendor/lib[64]/hw overlayfs cleanly right after switch_root!
     add_file("hal612/stage5c_vulkan64.so", (args.mesa_dir / "vulkan.adreno.arm64.so").read_bytes(), 0o100755)
+    add_file("hal612/stage5c_vulkan32.so", (args.mesa_dir / "vulkan.adreno.arm32.so").read_bytes(), 0o100755)
     add_file("hal612/stage5c_mapper64.so", (args.gfx_hal_dir / "mapper.pchm30.arm64.so").read_bytes(), 0o100755)
     add_file("hal612/stage5c_mapper32.so", (args.gfx_hal_dir / "mapper.pchm30.arm32.so").read_bytes(), 0o100755)
     add_file("hal612/pchm30_drm_allocator", (args.gfx_hal_dir / "pchm30_drm_allocator").read_bytes(), 0o100755)
     add_file("hal612/pchm30_drm_hwc3", (args.gfx_hal_dir / "pchm30_drm_hwc3").read_bytes(), 0o100755)
+    add_file("hal612/pchm30_soft_soundtrigger", (args.gfx_hal_dir / "pchm30_soft_soundtrigger").read_bytes(), 0o100755)
 
     # QCOM Wi-Fi / DSP daemons + WCN3990 firmware
     for tool in ("rmtfs", "tqftpserv", "pd-mapper"):

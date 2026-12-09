@@ -209,8 +209,9 @@ on early-init
     # Route SurfaceFlinger RenderEngine to Mesa Turnip Vulkan 1.3 (Adreno 610),
     # and app HWUI / OpenGL ES to built-in Android 17 ANGLE (single-queue over Turnip Vulkan 1.3)
     # Fix ColorOS 17 OplusBlur / VFXFilter (VRI-FlexibleTaskMenu 3-dots, wake/sleep curtain, charging animation)
-    # diagonal-triangle corruption on Adreno 610 Turnip: disable proprietary Oplus blur/VFX passes cleanly.
-    export TU_DEBUG noubwc,nolrz
+    # and Adreno 610 Turnip GMEM/cache-coherency diagonal-triangle glitches (ColorFade / SetupWizard):
+    # force sysmem + full flush (nobin,noubwc,flushall,nolrz) and disable proprietary Oplus blur/VFX passes.
+    export TU_DEBUG nobin,noubwc,flushall,nolrz
     setprop debug.renderengine.backend skiavkthreaded
     setprop persist.graphics.egl angle
     setprop debug.hwui.renderer skiagl
@@ -255,6 +256,7 @@ on post-fs
     stop vendor.cdsprpcd
     stop vendor.dspservice
     stop vendor.sensors.qti
+    stop vendor.msm_irqbalance
     start pchm30_qcom_daemons
 
 on post-fs-data
@@ -306,6 +308,9 @@ on property:init.svc.vendor.dspservice=running
 
 on property:init.svc.vendor.sensors.qti=running
     stop vendor.sensors.qti
+
+on property:init.svc.vendor.msm_irqbalance=running
+    stop vendor.msm_irqbalance
 
 on property:sys.usb.configfs=1
     setprop sys.usb.controller 4e00000.dwc3
@@ -618,6 +623,9 @@ BIND_MOUNTS_TXT = """\
 /dev/hal612/empty.rc                /system/vendor/etc/init/init.time_daemon.rc
 /dev/hal612/empty.rc                /system/vendor/etc/init/vendor.qti.hardware.charger_monitor@1.0-service.rc
 /dev/hal612/empty.rc                /system/system_ext/etc/init/oplusHmbirdBpfManager.rc
+/dev/hal612/empty.rc                /system/system_ext/etc/init/pchm30-fingerprint-bridge.rc
+/dev/hal612/empty.rc                /system/odm/etc/init/vendor.oplus.hardware.biometrics.fingerprint@2.1-service.rc
+/dev/hal612/empty.rc                /system/odm/etc/init/vendor.oplus.hardware.biometrics.fingerprintpay@1.0-service.rc
 """.encode("utf-8")
 
 

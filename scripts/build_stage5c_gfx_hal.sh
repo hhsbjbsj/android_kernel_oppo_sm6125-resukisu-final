@@ -53,7 +53,7 @@ HW="https://android.googlesource.com/platform/hardware/interfaces/+archive/refs/
 FW="https://android.googlesource.com/platform/frameworks/native/+archive/refs/heads/android16-release"
 
 fetch_tar "$HW/common/aidl/android/hardware/common.tar.gz" "$WORK/aidl_root/android/hardware/common"
-fetch_tar "$HW/drm/aidl/android/hardware/drm.tar.gz" "$WORK/aidl_root/android/hardware/drm"
+fetch_tar "$HW/drm/common/aidl/android/hardware/drm.tar.gz" "$WORK/aidl_root/android/hardware/drm"
 fetch_tar "$HW/graphics/common/aidl/android/hardware/graphics/common.tar.gz" "$WORK/aidl_root/android/hardware/graphics/common"
 fetch_tar "$HW/graphics/allocator/aidl/android/hardware/graphics/allocator.tar.gz" "$WORK/aidl_root/android/hardware/graphics/allocator"
 fetch_tar "$HW/graphics/composer/aidl/android/hardware/graphics/composer3.tar.gz" "$WORK/aidl_root/android/hardware/graphics/composer3"

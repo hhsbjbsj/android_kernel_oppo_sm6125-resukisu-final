@@ -340,19 +340,37 @@ int main(void) {
         klog("WARN: mount /system/apex tmpfs failed: %d", errno);
     if (mount("tmpfs", "/system/bootstrap-apex", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755") != 0)
         klog("WARN: mount /system/bootstrap-apex tmpfs failed: %d", errno);
-    if (mount("tmpfs", "/system/metadata", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=32M") != 0)
-        klog("WARN: mount /system/metadata tmpfs failed: %d", errno);
-    if (mount("tmpfs", "/system/data", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0771,uid=1000,gid=1000,size=1024M") != 0)
-        klog("WARN: mount /system/data tmpfs failed: %d", errno);
-    mkdir("/system/data/cache", 0770);
-    chown("/system/data/cache", 1000, 2001);
+
     mkdir("/system/mnt/vendor", 0755);
     mkdir("/system/mnt/vendor/persist", 0771);
     mkdir("/system/mnt/vendor/opporeserve", 0771);
-    if (mount("tmpfs", "/system/mnt/vendor/persist", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0771,uid=1000,gid=1000,size=16M") != 0)
-        klog("WARN: mount /system/mnt/vendor/persist tmpfs failed: %d", errno);
-    if (mount("tmpfs", "/system/mnt/vendor/opporeserve", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0771,uid=1000,gid=1000,size=16M") != 0)
-        klog("WARN: mount /system/mnt/vendor/opporeserve tmpfs failed: %d", errno);
+
+    int daily_real_data = (access("/hal612/daily_real_data", F_OK) == 0);
+    if (daily_real_data) {
+        klog("MODE: Daily-driver REAL persistent /data, /metadata, /cache, /persist, /opporeserve2");
+        if (wait_and_mknod("metadata", "/dev/block/metadata") == 0) {
+            if (mount("/dev/block/metadata", "/system/metadata", "ext4", MS_NOSUID | MS_NODEV | MS_NOATIME, "barrier=1") != 0) {
+                klog("WARN: mount real /system/metadata failed: %d (fallback tmpfs)", errno);
+                mount("tmpfs", "/system/metadata", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=32M");
+            } else {
+                klog("mounted real /system/metadata (ext4 RW)");
+            }
+        }
+        // Leave /system/data, /system/cache, /system/mnt/vendor/{persist,opporeserve} unmounted
+        // so Android second_stage_init mount_all --early/--late mounts the real partitions!
+    } else {
+        klog("MODE: Plan-1 SAFE RAM-only /data (zero physical writable mounts)");
+        if (mount("tmpfs", "/system/metadata", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=32M") != 0)
+            klog("WARN: mount /system/metadata tmpfs failed: %d", errno);
+        if (mount("tmpfs", "/system/data", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0771,uid=1000,gid=1000,size=1024M") != 0)
+            klog("WARN: mount /system/data tmpfs failed: %d", errno);
+        mkdir("/system/data/cache", 0770);
+        chown("/system/data/cache", 1000, 2001);
+        if (mount("tmpfs", "/system/mnt/vendor/persist", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0771,uid=1000,gid=1000,size=16M") != 0)
+            klog("WARN: mount /system/mnt/vendor/persist tmpfs failed: %d", errno);
+        if (mount("tmpfs", "/system/mnt/vendor/opporeserve", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0771,uid=1000,gid=1000,size=16M") != 0)
+            klog("WARN: mount /system/mnt/vendor/opporeserve tmpfs failed: %d", errno);
+    }
 
     // Stage RAM-only HAL overlay into /dev/hal612 (which is MS_MOVEd to /system/dev and
     // NEVER wiped or hidden by Android second_stage_init, unlike /debug_ramdisk!).

@@ -458,21 +458,17 @@ else
         mount -t ext4 -o rw,lazytime,nosuid,nodev,noatime,discard,noauto_da_alloc,resgid=1065 "$UDATA" /data 2>/dev/kmsg
     fi
     if grep -q ' /data ' /proc/mounts 2>/dev/null; then
-        mkdir -p /data/misc/keystore /data/misc/keystore_612 /data/system_de/0/spblob 2>/dev/null
-        chown 1017:1017 /data/misc/keystore_612 2>/dev/null
-        chmod 0700 /data/misc/keystore_612 2>/dev/null
+        mkdir -p /data/misc/keystore /data/system_de/0/spblob 2>/dev/null
         if [ -f /data/system/locksettings.db ] && [ ! -f /data/system/locksettings.db.stock414 ]; then
             cp -p /data/system/locksettings.db /data/system/locksettings.db.stock414 2>/dev/null
         fi
-        # Persistent 6.12 KeyMint V5 keystore (keeps stock 4.14 /data/misc/keystore untouched)
-        if [ ! -f /data/misc/keystore_612/.v38c_ready ]; then
-            rm -rf /data/misc/keystore_612/* 2>/dev/null
-            touch /data/misc/keystore_612/.v38c_ready 2>/dev/null
+        # libkeymint_fake_latest.so stores SyntheticPassword SecureDeletion slots in RAM only,
+        # and Keystore2 super keys + spblob + locksettings.db must match atomically on every boot.
+        # Keep /data/misc/keystore & /data/system_de/0/spblob on per-boot tmpfs (stock 4.14 files
+        # underneath stay 100% untouched; all apps, /sdcard, Wi-Fi, BT, settings & /data/adb persist!)
+        if ! grep -q ' /data/misc/keystore ' /proc/mounts 2>/dev/null; then
+            mount -t tmpfs -o mode=0700,uid=1017,gid=1017,size=16M tmpfs /data/misc/keystore 2>/dev/kmsg
         fi
-        grep -q ' /data/misc/keystore ' /proc/mounts 2>/dev/null || mount -o bind /data/misc/keystore_612 /data/misc/keystore 2>/dev/kmsg
-        # libkeymint_fake_latest.so stores SyntheticPassword SecureDeletion slots in RAM only:
-        # keep /data/system_de/0/spblob on per-boot tmpfs (stock 4.14 spblob untouched underneath!)
-        # and reset the unsecured locksettings.db pointer so User 0 unlocks cleanly on EVERY cold boot!
         if ! grep -q ' /data/system_de/0/spblob ' /proc/mounts 2>/dev/null; then
             mount -t tmpfs -o mode=0700,uid=1000,gid=1000,size=4M tmpfs /data/system_de/0/spblob 2>/dev/kmsg
         fi
@@ -493,7 +489,7 @@ else
                 chown 1000:2000 /data/misc/adb /data/misc/adb/adb_keys 2>/dev/null
             fi
         fi
-        echo "[pchm30_setup_fw_early] Daily real /data + persistent keystore_612 + tmpfs spblob ready!" > /dev/kmsg
+        echo "[pchm30_setup_fw_early] Daily real /data + atomic tmpfs keystore/spblob ready BEFORE keystore2!" > /dev/kmsg
     else
         echo "[pchm30_setup_fw_early] WARN: real /data mount failed in on init" > /dev/kmsg
     fi
@@ -583,7 +579,7 @@ if [ -f /dev/hal612/daily_real_data ]; then
     chown 1000:1000 /data/system_de/0/spblob_612 2>/dev/null
     chmod 0700 /data/system_de/0/spblob_612 2>/dev/null
     if ! grep -q ' /data/misc/keystore ' /proc/mounts 2>/dev/null; then
-        mount -o bind /data/misc/keystore_612 /data/misc/keystore 2>/dev/kmsg
+        mount -t tmpfs -o mode=0700,uid=1017,gid=1017,size=16M tmpfs /data/misc/keystore 2>/dev/kmsg
     fi
     if ! grep -q ' /data/system_de/0/spblob ' /proc/mounts 2>/dev/null; then
         mount -t tmpfs -o mode=0700,uid=1000,gid=1000,size=4M tmpfs /data/system_de/0/spblob 2>/dev/kmsg

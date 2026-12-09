@@ -50,6 +50,12 @@ jobs:
           echo "ACK HEAD: $(git -C ack rev-parse HEAD)"
           echo "ACK kernelversion: $(make -s -C ack kernelversion)"
 
+      - name: Clone official KernelSU (LKM mode for Android 16 / Linux 6.12)
+        run: |
+          set -Eeuo pipefail
+          git clone https://github.com/tiann/KernelSU.git KernelSU
+          echo "KernelSU HEAD: $(git -C KernelSU rev-parse --short HEAD) (commits=$(git -C KernelSU rev-list --count HEAD))"
+
       - name: Install Clang 19 (fallback 18) + LLD + kernel build dependencies
         run: |
           set -Eeuo pipefail
@@ -204,6 +210,36 @@ jobs:
           cat out/arch/arm64/boot/Image.gz out/arch/arm64/boot/dts/qcom/sm6125-oppo-pchm30.dtb > out/arch/arm64/boot/Image.gz-dtb
           ls -lh out/arch/arm64/boot/Image.gz out/arch/arm64/boot/Image.gz-dtb out/arch/arm64/boot/dts/qcom/sm6125-oppo-pchm30.dtb
 
+      - name: Compile KernelSU LKM (kernelsu.ko) against exact 6.12 ABI
+        run: |
+          set -Eeuo pipefail
+          cd ack
+          export CCACHE_DIR="$HOME/.ccache"
+          export CCACHE_MAXSIZE="5G"
+          MAKE_PREP=(O=out ARCH=arm64 CC="ccache clang" LLVM=1 LLVM_IAS=1)
+          make "${MAKE_PREP[@]}" -j"$(nproc)" headers_install modules_prepare vmlinux.symvers 2>&1 | tee ../reports/ksu-prep.log
+          if [ -f out/vmlinux.symvers ] && [ ! -f out/Module.symvers ]; then
+            cp out/vmlinux.symvers out/Module.symvers
+          fi
+          MAKE_KSU=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1)
+          set +e
+          timeout 10m make "${MAKE_KSU[@]}" -j"$(nproc)" \
+            M="$GITHUB_WORKSPACE/KernelSU/kernel" \
+            CONFIG_KSU=m \
+            modules 2>&1 | tee ../reports/ksu-lkm-build.log
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$RC" -ne 0 ] || [ ! -s "$GITHUB_WORKSPACE/KernelSU/kernel/kernelsu.ko" ]; then
+            echo "::error::KernelSU LKM build failed (rc=$RC)"
+            tail -n 30 ../reports/ksu-lkm-build.log | while IFS= read -r line; do
+              [ -n "$line" ] && echo "::error::KSU_LOG: $line"
+            done
+            exit 1
+          fi
+          cp "$GITHUB_WORKSPACE/KernelSU/kernel/kernelsu.ko" out/kernelsu.ko
+          ls -lh out/kernelsu.ko
+          modinfo out/kernelsu.ko || true
+
       - name: Verify Stage 1 GKI 6.12 gates
         run: |
           set -Eeuo pipefail
@@ -236,6 +272,7 @@ jobs:
             ack/out/arch/arm64/boot/Image.gz
             ack/out/arch/arm64/boot/Image.gz-dtb
             ack/out/arch/arm64/boot/dts/qcom/sm6125-*.dtb
+            ack/out/kernelsu.ko
 
       - name: Publish rolling pre-release for direct automated download
         if: success()
@@ -251,6 +288,7 @@ jobs:
               ack/out/arch/arm64/boot/Image.gz \
               ack/out/arch/arm64/boot/Image.gz-dtb \
               ack/out/arch/arm64/boot/dts/qcom/sm6125-oppo-pchm30.dtb \
+              ack/out/kernelsu.ko \
               reports/stage1-612-pchm30-manifest.json \
               --repo "$GITHUB_REPOSITORY" --clobber > reports/release.log 2>&1
             RC=$?
@@ -259,12 +297,13 @@ jobs:
               ack/out/arch/arm64/boot/Image.gz \
               ack/out/arch/arm64/boot/Image.gz-dtb \
               ack/out/arch/arm64/boot/dts/qcom/sm6125-oppo-pchm30.dtb \
+              ack/out/kernelsu.ko \
               reports/stage1-612-pchm30-manifest.json \
               --repo "$GITHUB_REPOSITORY" \
               --target "${GITHUB_REF_NAME}" \
               --prerelease \
               --title "PCHM30 GKI 6.12 Stage 2 Rolling Dev Build" \
-              --notes "Automated rolling dev build for Stage 2 fastboot boot testing (built-in 6.12 DTB override + warm-reboot pstore watchdog)." > reports/release.log 2>&1
+              --notes "Automated rolling dev build for Stage 2 fastboot boot testing (built-in 6.12 DTB override + warm-reboot pstore watchdog + KernelSU LKM)." > reports/release.log 2>&1
             RC=$?
           fi
           set -e

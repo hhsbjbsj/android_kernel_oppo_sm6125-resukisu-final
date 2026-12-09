@@ -199,6 +199,8 @@ STAGE5C_RC = """\
 # PCHM30 Linux 6.12 Stage 5C RAM-only KeyMint V5 + Open-Source Graphics Stack + USB ADB + Wi-Fi/Touch
 # Bind-mounted over /system/etc/init/drmserver.rc so it runs in full system init context!
 on early-init
+    # Load pre-compiled KernelSU LKM directly inside PID 1 (early boot mode -> preserves permissive SELinux!)
+    insmod /dev/hal612/kernelsu.ko
     setprop sys.usb.controller 4e00000.dwc3
     # Linux 6.12 removed /dev/ashmem -> enable native memfd_create() for SystemServer & apps
     setprop sys.use_memfd true
@@ -638,6 +640,7 @@ def main() -> None:
     ap.add_argument("--stage5-tools-dir", type=Path, required=True)
     ap.add_argument("--wcn3990-fw-dir", type=Path, required=True)
     ap.add_argument("--touch-fw", type=Path, default=None)
+    ap.add_argument("--ksu-ko", type=Path, default=None)
     ap.add_argument("--mesa-dir", type=Path, required=True)
     ap.add_argument("--gfx-hal-dir", type=Path, required=True)
     ap.add_argument("--vendor-manifest", type=Path, required=True)
@@ -725,6 +728,8 @@ def main() -> None:
         add_file(f"hal612/{fw}", (args.wcn3990_fw_dir / fw).read_bytes(), 0o100644)
     if args.touch_fw is not None and args.touch_fw.is_file():
         add_file("hal612/FW_NF_NT36525B_BOE.bin", args.touch_fw.read_bytes(), 0o100644)
+    if args.ksu_ko is not None and args.ksu_ko.is_file():
+        add_file("hal612/kernelsu.ko", args.ksu_ko.read_bytes(), 0o100644)
 
     new_cpio = build_cpio_newc(entries)
     new_ramdisk = gzip.compress(new_cpio, compresslevel=9)

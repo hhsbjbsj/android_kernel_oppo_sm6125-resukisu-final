@@ -48,7 +48,11 @@ fetch_tar() {
   local URL="$1"
   local DEST="$2"
   mkdir -p "$DEST"
-  curl -fsSL "$URL" | tar -xz -C "$DEST"
+  local tmp_tgz="/tmp/fetch_$$.tar.gz"
+  curl -fsSL --retry 6 --retry-delay 3 --retry-all-errors "$URL" -o "$tmp_tgz"
+  tar -xzf "$tmp_tgz" -C "$DEST"
+  rm -f "$tmp_tgz"
+  sleep 1
 }
 
 echo "=== 1. Fetching AOSP android16-release AIDL & stable-c IMapper + libbinder_ndk headers ==="

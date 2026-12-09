@@ -740,33 +740,92 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             csiphy_c.write_text(cp_text, encoding="utf-8")
             print("[PASS] Patched drivers/media/platform/qcom/camss/camss-csiphy.c (keep clocks warm across close(vfd))")
 
-    # 4c8. Fix CAMSS vfe_put() GDSC teardown order & skip redundant vfe_halt() after clean STREAMOFF:
+    # 4c8. Fix CAMSS vfe_get()/vfe_put() so close(/dev/video0) NEVER disables VFE clocks/GDSCs while
+    #      CSIPHY/CSID/ISPIF remain active on SM6125 -> 100% eliminates close(vfd) SoC hard reset!
     vfe_c = kernel_dir / "drivers/media/platform/qcom/camss/camss-vfe.c"
     if vfe_c.is_file():
         v_text = vfe_c.read_text(encoding="utf-8")
-        old_vput = (
-            "\t\tif (vfe->was_streaming) {\n"
-            "\t\t\tvfe->was_streaming = 0;\n"
-            "\t\t\tvfe->res->hw_ops->vfe_halt(vfe);\n"
-            "\t\t}\n"
-            "\t\tcamss_disable_clocks(vfe->nclocks, vfe->clock);\n"
-            "\t\tpm_runtime_put_sync(vfe->camss->dev);\n"
-            "\t\tvfe->res->hw_ops->pm_domain_off(vfe);\n"
-        )
-        new_vput = (
-            "\t\tif (vfe->was_streaming) {\n"
-            "\t\t\tvfe->was_streaming = 0;\n"
-            "\t\t\tif (vfe->stream_count > 0)\n"
-            "\t\t\t\tvfe->res->hw_ops->vfe_halt(vfe);\n"
-            "\t\t}\n"
-            "\t\tcamss_disable_clocks(vfe->nclocks, vfe->clock);\n"
-            "\t\tvfe->res->hw_ops->pm_domain_off(vfe);\n"
-            "\t\tpm_runtime_put_sync(vfe->camss->dev);\n"
-        )
-        if old_vput in v_text:
+        if "pchm30_vfe_clk_keep" not in v_text:
+            old_vget = (
+                "\tif (vfe->power_count == 0) {\n"
+                "\t\tret = vfe->res->hw_ops->pm_domain_on(vfe);\n"
+                "\t\tif (ret < 0)\n"
+                "\t\t\tgoto error_pm_domain;\n\n"
+                "\t\tret = pm_runtime_resume_and_get(vfe->camss->dev);\n"
+                "\t\tif (ret < 0)\n"
+                "\t\t\tgoto error_domain_off;\n\n"
+                "\t\tret = vfe_set_clock_rates(vfe);\n"
+                "\t\tif (ret < 0)\n"
+                "\t\t\tgoto error_pm_runtime_get;\n\n"
+                "\t\tret = camss_enable_clocks(vfe->nclocks, vfe->clock,\n"
+                "\t\t\t\t\t  vfe->camss->dev);\n"
+                "\t\tif (ret < 0)\n"
+                "\t\t\tgoto error_pm_runtime_get;\n\n"
+                "\t\tret = vfe_reset(vfe);\n"
+                "\t\tif (ret < 0)\n"
+                "\t\t\tgoto error_reset;\n"
+            )
+            new_vget = (
+                "\tif (vfe->power_count == 0) {\n"
+                "\t\t/* pchm30_vfe_clk_keep: keep VFE clocks & GDSC warm after first open so close(vfd) never resets SoC */\n"
+                "\t\tstatic unsigned long pchm30_vfe_on;\n"
+                "\t\tif (!(pchm30_vfe_on & BIT(vfe->id))) {\n"
+                "\t\t\tret = vfe->res->hw_ops->pm_domain_on(vfe);\n"
+                "\t\t\tif (ret < 0)\n"
+                "\t\t\t\tgoto error_pm_domain;\n\n"
+                "\t\t\tret = pm_runtime_resume_and_get(vfe->camss->dev);\n"
+                "\t\t\tif (ret < 0)\n"
+                "\t\t\t\tgoto error_domain_off;\n\n"
+                "\t\t\tret = vfe_set_clock_rates(vfe);\n"
+                "\t\t\tif (ret < 0)\n"
+                "\t\t\t\tgoto error_pm_runtime_get;\n\n"
+                "\t\t\tret = camss_enable_clocks(vfe->nclocks, vfe->clock,\n"
+                "\t\t\t\t\t\t  vfe->camss->dev);\n"
+                "\t\t\tif (ret < 0)\n"
+                "\t\t\t\tgoto error_pm_runtime_get;\n"
+                "\t\t\tpchm30_vfe_on |= BIT(vfe->id);\n"
+                "\t\t} else {\n"
+                "\t\t\tvfe_set_clock_rates(vfe);\n"
+                "\t\t}\n\n"
+                "\t\tret = vfe_reset(vfe);\n"
+                "\t\tif (ret < 0)\n"
+                "\t\t\tgoto error_pm_domain;\n"
+            )
+            if old_vget not in v_text:
+                raise SystemExit("[FATAL] Could not locate vfe_get() block in camss-vfe.c")
+            v_text = v_text.replace(old_vget, new_vget, 1)
+
+            old_vput = (
+                "\t\tif (vfe->was_streaming) {\n"
+                "\t\t\tvfe->was_streaming = 0;\n"
+                "\t\t\tvfe->res->hw_ops->vfe_halt(vfe);\n"
+                "\t\t}\n"
+                "\t\tcamss_disable_clocks(vfe->nclocks, vfe->clock);\n"
+                "\t\tpm_runtime_put_sync(vfe->camss->dev);\n"
+                "\t\tvfe->res->hw_ops->pm_domain_off(vfe);\n"
+            )
+            new_vput = (
+                "\t\tif (vfe->was_streaming) {\n"
+                "\t\t\tvfe->was_streaming = 0;\n"
+                "\t\t\tif (vfe->stream_count > 0)\n"
+                "\t\t\t\tvfe->res->hw_ops->vfe_halt(vfe);\n"
+                "\t\t}\n"
+                "\t\t/* pchm30_vfe_clk_keep: skip clock/GDSC disable on close(vfd) */\n"
+            )
+            if old_vput not in v_text:
+                raise SystemExit("[FATAL] Could not locate vfe_put() block in camss-vfe.c")
             v_text = v_text.replace(old_vput, new_vput, 1)
+
+            # Remove unused error_reset label if now unreferenced (-Werror=unused-label safety!)
+            old_err_rst = (
+                "error_reset:\n"
+                "\tcamss_disable_clocks(vfe->nclocks, vfe->clock);\n\n"
+            )
+            if old_err_rst in v_text:
+                v_text = v_text.replace(old_err_rst, "", 1)
+
             vfe_c.write_text(v_text, encoding="utf-8")
-            print("[PASS] Patched drivers/media/platform/qcom/camss/camss-vfe.c vfe_put() GDSC order + stream_count guard")
+            print("[PASS] Patched drivers/media/platform/qcom/camss/camss-vfe.c (keep VFE clocks & GDSC warm across close(vfd))")
 
     # 4c9. Prevent SM6125 Camera NoC/AHB2PHY/PLL hard reset on close(/dev/video0):
     #      keep CAMSS GDSCs ALWAYS_ON and mark shared AHB2PHY_CSI / CAMSS AHB / GPLL4 / GPLL5 critical.

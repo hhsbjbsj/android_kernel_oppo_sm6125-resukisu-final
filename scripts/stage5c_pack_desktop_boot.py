@@ -166,7 +166,9 @@ STAGE5C_RC = """\
 # Bind-mounted over /system/etc/init/drmserver.rc so it runs in full system init context!
 on early-init
     setprop sys.usb.controller 4e00000.dwc3
-    # Route SurfaceFlinger RenderEngine & HWUI to Mesa Turnip Vulkan (Adreno 610)
+    # Linux 6.12 removed /dev/ashmem -> enable native memfd_create() for SystemServer & apps
+    setprop sys.use_memfd true
+    # Route SurfaceFlinger RenderEngine & HWUI to Mesa Turnip Vulkan 1.3 (Adreno 610)
     # and all OpenGL ES apps to built-in Android 17 ANGLE (over Turnip Vulkan)
     setprop debug.renderengine.backend skiavkthreaded
     setprop persist.graphics.egl angle
@@ -177,7 +179,7 @@ on early-init
     setprop ro.surface_flinger.use_color_management false
 
 on init
-    exec - root root -- /system/bin/sh /debug_ramdisk/hal612/setup_fw_early.sh
+    exec - root root -- /system/bin/sh /dev/hal612/setup_fw_early.sh
     start keymaster-4-0
     start pchm30_drm_allocator
     start pchm30_drm_hwc3
@@ -197,14 +199,14 @@ service keymaster-4-0 /system/bin/drmserver
     seclabel u:r:init:s0
     stdio_to_kmsg
 
-service pchm30_drm_allocator /debug_ramdisk/hal612/pchm30_drm_allocator
+service pchm30_drm_allocator /dev/hal612/pchm30_drm_allocator
     class early_hal
     user root
     group graphics drmrpc system
     seclabel u:r:init:s0
     stdio_to_kmsg
 
-service pchm30_drm_hwc3 /debug_ramdisk/hal612/pchm30_drm_hwc3
+service pchm30_drm_hwc3 /dev/hal612/pchm30_drm_hwc3
     class early_hal
     user root
     group graphics drmrpc system
@@ -212,7 +214,7 @@ service pchm30_drm_hwc3 /debug_ramdisk/hal612/pchm30_drm_hwc3
     stdio_to_kmsg
     onrestart restart surfaceflinger
 
-service pchm30_qcom_daemons /system/bin/sh /debug_ramdisk/hal612/start_qcom_daemons.sh
+service pchm30_qcom_daemons /system/bin/sh /dev/hal612/start_qcom_daemons.sh
     class core
     user root
     group root system
@@ -225,38 +227,34 @@ SETUP_FW_EARLY_SH = """\
 #!/system/bin/sh
 # 1. Mount RAM-only OverlayFS over /vendor/lib64/hw & /vendor/lib/hw AFTER switch_root
 #    so mapper.pchm30.so and Turnip vulkan.adreno.so appear natively in /vendor/lib[64]/hw/!
-mkdir -p /debug_ramdisk/ovl64/upper /debug_ramdisk/ovl64/work \
-         /debug_ramdisk/ovl32/upper /debug_ramdisk/ovl32/work 2>/dev/null
-if [ -f /debug_ramdisk/hal612/stage5c_mapper64.so ]; then
-    cp /debug_ramdisk/hal612/stage5c_mapper64.so /debug_ramdisk/ovl64/upper/mapper.pchm30.so
-    chmod 0755 /debug_ramdisk/ovl64/upper/mapper.pchm30.so
+mkdir -p /dev/ovl64/upper /dev/ovl64/work \
+         /dev/ovl32/upper /dev/ovl32/work 2>/dev/null
+if [ -f /dev/hal612/stage5c_mapper64.so ]; then
+    cp /dev/hal612/stage5c_mapper64.so /dev/ovl64/upper/mapper.pchm30.so
+    chmod 0755 /dev/ovl64/upper/mapper.pchm30.so
 fi
-if [ -f /debug_ramdisk/hal612/stage5c_vulkan64.so ]; then
-    cp /debug_ramdisk/hal612/stage5c_vulkan64.so /debug_ramdisk/ovl64/upper/vulkan.adreno.so
-    chmod 0755 /debug_ramdisk/ovl64/upper/vulkan.adreno.so
+if [ -f /dev/hal612/stage5c_vulkan64.so ]; then
+    cp /dev/hal612/stage5c_vulkan64.so /dev/ovl64/upper/vulkan.adreno.so
+    chmod 0755 /dev/ovl64/upper/vulkan.adreno.so
 fi
-if [ -f /debug_ramdisk/hal612/stage5c_mapper32.so ]; then
-    cp /debug_ramdisk/hal612/stage5c_mapper32.so /debug_ramdisk/ovl32/upper/mapper.pchm30.so
-    chmod 0755 /debug_ramdisk/ovl32/upper/mapper.pchm30.so
+if [ -f /dev/hal612/stage5c_mapper32.so ]; then
+    cp /dev/hal612/stage5c_mapper32.so /dev/ovl32/upper/mapper.pchm30.so
+    chmod 0755 /dev/ovl32/upper/mapper.pchm30.so
 fi
-mount -t overlay overlay -o lowerdir=/vendor/lib64/hw,upperdir=/debug_ramdisk/ovl64/upper,workdir=/debug_ramdisk/ovl64/work /vendor/lib64/hw 2>/dev/kmsg
-mount -t overlay overlay -o lowerdir=/vendor/lib/hw,upperdir=/debug_ramdisk/ovl32/upper,workdir=/debug_ramdisk/ovl32/work /vendor/lib/hw 2>/dev/kmsg
+mount -t overlay overlay -o lowerdir=/vendor/lib64/hw,upperdir=/dev/ovl64/upper,workdir=/dev/ovl64/work /vendor/lib64/hw 2>/dev/kmsg
+mount -t overlay overlay -o lowerdir=/vendor/lib/hw,upperdir=/dev/ovl32/upper,workdir=/dev/ovl32/work /vendor/lib/hw 2>/dev/kmsg
 echo "[pchm30_setup_fw_early] overlay64/32 mounted: $(ls /vendor/lib64/hw/mapper.pchm30.so /vendor/lib64/hw/vulkan.adreno.so 2>&1)" > /dev/kmsg
 
 # 2. Stage GPU (a630_sqe.fw, a610_zap.*) & Touch (FW_NF_NT36525B_BOE.bin) firmware symlinks
 #    BEFORE allocator / SurfaceFlinger / Turnip opens /dev/dri/renderD128!
 mkdir -p /dev/fw612/qcom /dev/fw612/tp/19021 /dev/fw612/ath10k/WCN3990/hw1.0 2>/dev/null
-for f in /vendor/firmware/*; do
-    [ -e "$f" ] || continue
-    bn=$(basename "$f")
-    ln -sf "$f" "/dev/fw612/qcom/$bn"
-    ln -sf "$f" "/dev/fw612/$bn"
-done
+ln -sf /vendor/firmware/* /dev/fw612/qcom/ 2>/dev/null
+ln -sf /vendor/firmware/* /dev/fw612/ 2>/dev/null
 if [ -f /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin ]; then
     ln -sf /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin /dev/fw612/tp/19021/FW_NF_NT36525B_BOE.bin
 fi
-cp /debug_ramdisk/hal612/firmware-5.bin /dev/fw612/ath10k/WCN3990/hw1.0/firmware-5.bin 2>/dev/null
-cp /debug_ramdisk/hal612/board-2.bin    /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev/null
+cp /dev/hal612/firmware-5.bin /dev/fw612/ath10k/WCN3990/hw1.0/firmware-5.bin 2>/dev/null
+cp /dev/hal612/board-2.bin    /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev/null
 echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
 chmod 0666 /dev/dri/card1 /dev/dri/renderD128 2>/dev/null
 chmod 0666 /sys/class/backlight/*/brightness 2>/dev/null
@@ -284,22 +282,14 @@ dd if="$BYNAME/modemst2" of=/dev/rmtfs_ro/modemst2 bs=1M 2>/dev/null
 dd if="$BYNAME/fsg"      of=/dev/rmtfs_ro/fsg      bs=1M 2>/dev/null
 dd if="$BYNAME/fsc"      of=/dev/rmtfs_ro/fsc      bs=1M 2>/dev/null
 
-for f in /vendor/firmware_mnt/image/*; do
-    [ -e "$f" ] || continue
-    bn=$(basename "$f")
-    [ -e "/dev/fw612/$bn" ] || ln -s "$f" "/dev/fw612/$bn"
-done
-for f in /vendor/firmware/*; do
-    [ -e "$f" ] || continue
-    bn=$(basename "$f")
-    [ -e "/dev/fw612/qcom/$bn" ] || ln -s "$f" "/dev/fw612/qcom/$bn"
-    [ -e "/dev/fw612/$bn" ] || ln -s "$f" "/dev/fw612/$bn"
-done
+ln -sf /vendor/firmware_mnt/image/* /dev/fw612/ 2>/dev/null
+ln -sf /vendor/firmware/* /dev/fw612/qcom/ 2>/dev/null
+ln -sf /vendor/firmware/* /dev/fw612/ 2>/dev/null
 if [ -f /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin ]; then
     ln -sf /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin /dev/fw612/tp/19021/FW_NF_NT36525B_BOE.bin
 fi
-cp /debug_ramdisk/hal612/firmware-5.bin /dev/fw612/ath10k/WCN3990/hw1.0/firmware-5.bin 2>/dev/null
-cp /debug_ramdisk/hal612/board-2.bin    /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev/null
+cp /dev/hal612/firmware-5.bin /dev/fw612/ath10k/WCN3990/hw1.0/firmware-5.bin 2>/dev/null
+cp /dev/hal612/board-2.bin    /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev/null
 ln -sf /vendor/firmware_mnt/image/bdwlan.bin /dev/fw612/ath10k/WCN3990/hw1.0/board.bin 2>/dev/null
 echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
 
@@ -310,8 +300,8 @@ fi
 
 # Start QCOM QRTR helper daemons BEFORE booting Modem MPSS (never stop running modem!)
 LD_LIBRARY_PATH=/vendor/lib64 /vendor/bin/pd-mapper </dev/null >/dev/pd-mapper.log 2>&1 &
-/debug_ramdisk/hal612/tqftpserv </dev/null >/dev/tqftpserv.log 2>&1 &
-/debug_ramdisk/hal612/rmtfs -r -P -o /dev/rmtfs_ro </dev/null >/dev/rmtfs.log 2>&1 &
+/dev/hal612/tqftpserv </dev/null >/dev/tqftpserv.log 2>&1 &
+/dev/hal612/rmtfs -r -P -o /dev/rmtfs_ro </dev/null >/dev/rmtfs.log 2>&1 &
 sleep 2
 
 for r in /sys/class/remoteproc/remoteproc*; do
@@ -331,20 +321,21 @@ EMPTY_RC = b"# Disabled on Linux 6.12 Stage 5C (replaced by open-source mainline
 
 BIND_MOUNTS_TXT = """\
 # Applied by pchm30_first_stage_init BEFORE /system/bin/init selinux_setup starts
-# /vendor/lib64/hw and /vendor/lib/hw are overlaid via overlayfs by init.c (mapper.pchm30.so + Turnip vulkan.adreno.so)
-/system/debug_ramdisk/hal612/fstab.qcom              /system/system_ext/etc/pchm30/fstab.qcom
-/system/debug_ramdisk/hal612/fstab.qcom              /system/vendor/etc/fstab.qcom
-/system/debug_ramdisk/hal612/vendor_manifest.xml     /system/vendor/etc/vintf/manifest.xml
-/system/debug_ramdisk/hal612/mapper5_manifest.xml    /system/vendor/etc/vintf/manifest/android.hardware.graphics.mapper-impl-qti-display.xml
-/system/debug_ramdisk/hal612/allocator2_manifest.xml /system/vendor/etc/vintf/manifest/vendor.qti.hardware.display.allocator-service.xml
-/system/debug_ramdisk/hal612/composer3_manifest.xml  /system/vendor/etc/vintf/manifest/android.hardware.graphics.composer-qti-display.xml
-/system/debug_ramdisk/hal612/pchm30_soft_keymint     /system/system/bin/drmserver
-/system/debug_ramdisk/hal612/stage5c.rc              /system/system/etc/init/drmserver.rc
-/system/debug_ramdisk/hal612/empty.rc                /system/vendor/etc/init/android.hardware.keymaster@4.0-service-qti.rc
-/system/debug_ramdisk/hal612/empty.rc                /system/vendor/etc/init/android.hardware.gatekeeper@1.0-service-qti.rc
-/system/debug_ramdisk/hal612/empty.rc                /system/vendor/etc/init/vendor.qti.hardware.display.allocator-service.rc
-/system/debug_ramdisk/hal612/empty.rc                /system/vendor/etc/init/android.hardware.graphics.composer@2.4-service.rc
-/system/debug_ramdisk/hal612/empty.rc                /system/vendor/etc/init/vendor.qti.rmt_storage.rc
+# Sources live in /dev/hal612 (MS_MOVEd to /system/dev -> never hidden by second_stage_init!)
+/dev/hal612/fstab.qcom              /system/system_ext/etc/pchm30/fstab.qcom
+/dev/hal612/fstab.qcom              /system/vendor/etc/fstab.qcom
+/dev/hal612/vendor_manifest.xml     /system/vendor/etc/vintf/manifest.xml
+/dev/hal612/mapper5_manifest.xml    /system/vendor/etc/vintf/manifest/android.hardware.graphics.mapper-impl-qti-display.xml
+/dev/hal612/allocator2_manifest.xml /system/vendor/etc/vintf/manifest/vendor.qti.hardware.display.allocator-service.xml
+/dev/hal612/composer3_manifest.xml  /system/vendor/etc/vintf/manifest/android.hardware.graphics.composer-qti-display.xml
+/dev/hal612/pchm30_soft_keymint     /system/system/bin/drmserver
+/dev/hal612/stage5c.rc              /system/system/etc/init/drmserver.rc
+/dev/hal612/empty.rc                /system/vendor/etc/init/android.hardware.keymaster@4.0-service-qti.rc
+/dev/hal612/empty.rc                /system/vendor/etc/init/android.hardware.gatekeeper@1.0-service-qti.rc
+/dev/hal612/empty.rc                /system/vendor/etc/init/vendor.qti.hardware.display.allocator-service.rc
+/dev/hal612/empty.rc                /system/vendor/etc/init/android.hardware.graphics.composer@2.4-service.rc
+/dev/hal612/empty.rc                /system/vendor/etc/init/vendor.qti.rmt_storage.rc
+/dev/hal612/empty.rc                /system/vendor/etc/init/android.hardware.camera.provider@2.4-service.rc
 """.encode("utf-8")
 
 

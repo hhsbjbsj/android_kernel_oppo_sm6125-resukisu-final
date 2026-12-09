@@ -198,7 +198,7 @@ static void mount_odm_loop(void) {
 static void fix_odm_vintf_manifest(void) {
     const char *src_dir = "/system/odm/etc/vintf/manifest";
     const char *dsds_xml = "/system/odm/etc/vintf/telephony_manifest_dsds.xml";
-    const char *dst_dir = "/system/debug_ramdisk/odm_vintf_manifest";
+    const char *dst_dir = "/dev/odm_vintf_manifest";
     struct stat st;
     if (stat(src_dir, &st) != 0) {
         klog("skip fix_odm_vintf_manifest (odm manifest missing)");
@@ -354,21 +354,15 @@ int main(void) {
     if (mount("tmpfs", "/system/mnt/vendor/opporeserve", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0771,uid=1000,gid=1000,size=16M") != 0)
         klog("WARN: mount /system/mnt/vendor/opporeserve tmpfs failed: %d", errno);
 
-    // Stage RAM-only HAL overlay into exec-enabled tmpfs at /system/debug_ramdisk
-    if (mount("tmpfs", "/system/debug_ramdisk", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=160M") != 0) {
-        klog("FATAL: mount /system/debug_ramdisk tmpfs failed: %d", errno);
-    } else {
-        klog("mounted exec-enabled tmpfs on /system/debug_ramdisk (160M)");
-        copy_dir_recursive("/hal612", "/system/debug_ramdisk/hal612");
-        fix_odm_vintf_manifest();
-        mount_overlay_hw("/system/vendor/lib64/hw", "vlib64_hw",
-                         "/system/debug_ramdisk/hal612/mapper.pchm30.arm64.so",
-                         "/system/debug_ramdisk/hal612/vulkan.adreno.arm64.so");
-        mount_overlay_hw("/system/vendor/lib/hw", "vlib32_hw",
-                         "/system/debug_ramdisk/hal612/mapper.pchm30.arm32.so",
-                         "/system/debug_ramdisk/hal612/vulkan.adreno.arm32.so");
-        apply_bind_manifest("/system/debug_ramdisk/hal612/bind_mounts.txt");
+    // Stage RAM-only HAL overlay into /dev/hal612 (which is MS_MOVEd to /system/dev and
+    // NEVER wiped or hidden by Android second_stage_init, unlike /debug_ramdisk!).
+    copy_dir_recursive("/hal612", "/dev/hal612");
+    klog("staged /hal612 -> /dev/hal612");
+    if (mount("tmpfs", "/system/debug_ramdisk", "tmpfs", MS_NOSUID | MS_NODEV, "mode=0755,size=32M") != 0) {
+        klog("WARN: mount /system/debug_ramdisk tmpfs failed: %d", errno);
     }
+    fix_odm_vintf_manifest();
+    apply_bind_manifest("/dev/hal612/bind_mounts.txt");
 
     // Move pseudo-filesystems into /system and switch root
     if (mount("/dev", "/system/dev", NULL, MS_MOVE, NULL) != 0)

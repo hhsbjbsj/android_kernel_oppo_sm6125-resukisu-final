@@ -362,6 +362,9 @@ fi
 cp /dev/hal612/firmware-5.bin /dev/fw612/ath10k/WCN3990/hw1.0/firmware-5.bin 2>/dev/null
 cp /dev/hal612/board-2.bin    /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev/null
 echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
+# CRITICAL: Keep SPI2 (4a88000.spi) awake so spi-geni-qcom never selects sleep pinctrl
+# and pulls NT36525B SPI_CS (gpio9) LOW after 250ms idle (which trips NT36525B WDT 0xFD/0xFE!)
+echo on > /sys/devices/platform/soc/4ac0000.geniqup/4a88000.spi/power/control 2>/dev/null
 chmod 0666 /dev/dri/card1 /dev/dri/renderD128 2>/dev/null
 chmod 0666 /sys/class/backlight/*/brightness 2>/dev/null
 exit 0
@@ -430,6 +433,7 @@ echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
         t=$((t + 1))
     done
     sleep 1
+    echo on > /sys/devices/platform/soc/4ac0000.geniqup/4a88000.spi/power/control 2>/dev/null
     if [ -w /sys/bus/spi/devices/spi0.0/load_fw ]; then
         echo 1 > /sys/bus/spi/devices/spi0.0/load_fw 2>/dev/kmsg
     fi

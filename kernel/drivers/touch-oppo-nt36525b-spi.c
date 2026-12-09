@@ -19,6 +19,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
+#include <linux/pm_runtime.h>
 #include <linux/property.h>
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
@@ -981,6 +982,14 @@ static int oppo_nt36525b_spi_probe(struct spi_device *spi)
 	ret = spi_setup(spi);
 	if (ret)
 		return dev_err_probe(dev, ret, "spi_setup failed\n");
+
+	/*
+	 * CRITICAL: Keep parent QUP GENI SPI controller (4a88000.spi) active while
+	 * NT36525B is running; otherwise spi-geni-qcom autosuspends after 250ms and
+	 * switches SPI pins (including CS gpio9) to sleep state, tripping NT36525B WDT!
+	 */
+	if (spi->controller && spi->controller->dev.parent)
+		pm_runtime_forbid(spi->controller->dev.parent);
 
 	if (device_property_read_string(dev, "firmware-name", &ts->fw_name))
 		ts->fw_name = NVT_DEFAULT_FW_NAME;

@@ -15,6 +15,10 @@ echo "Using Android API level: $API"
 
 mkdir -p out/stage5c_mesa
 
+echo "=== Patching Mesa Turnip to advertise Vulkan 1.3 by default on Adreno 610 (a610) ==="
+sed -i 's/pdevice->info->a6xx\.has_hw_multiview || TU_DEBUG(NOCONFORM)/true/g' /tmp/mesa/src/freedreno/vulkan/tu_device.cc
+grep -n -C 2 "props->apiVersion" /tmp/mesa/src/freedreno/vulkan/tu_device.cc || true
+
 echo "=== Building pchm30_vk_probe (ARM64) ==="
 "$TOOLCHAIN/aarch64-linux-android${API}-clang++" -std=c++20 -O2 -Wall -Wextra \
   -static-libstdc++ userspace/pchm30_vk_probe/main.cpp -ldl \

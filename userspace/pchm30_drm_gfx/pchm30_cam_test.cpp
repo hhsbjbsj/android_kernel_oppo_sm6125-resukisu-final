@@ -376,17 +376,31 @@ int main(int argc, char** argv) {
         xioctl(vfd, VIDIOC_QBUF, &b);
     }
 
-    xioctl(vfd, VIDIOC_STREAMOFF, &type);
-    for (auto& b : bufs) if (b.ptr && b.ptr != MAP_FAILED) munmap(b.ptr, b.len);
-    close(vfd);
-    close(mfd);
-
     if (!last_raw.empty()) {
         FILE* fp = fopen("/data/local/tmp/cam_raw.bin", "wb");
         if (fp) { fwrite(last_raw.data(), 1, last_raw.size(), fp); fclose(fp); }
         std::vector<uint16_t> unpacked(W * H);
         unpack_raw10(last_raw.data(), unpacked.data(), W, H, stride);
         save_ppm_sgbrg(unpacked.data(), W, H, "/data/local/tmp/cam_preview.ppm");
+        sync();
     }
+
+    if (argc > 4 && strcmp(argv[4], "hold") == 0) {
+        printf("[HOLD] Sleeping 60s before STREAMOFF so preview can be pulled...\n");
+        sleep(60);
+    }
+
+    printf("[STEP 1] Calling VIDIOC_STREAMOFF...\n");
+    usleep(300000);
+    xioctl(vfd, VIDIOC_STREAMOFF, &type);
+    printf("[STEP 2] VIDIOC_STREAMOFF returned! Unmapping...\n");
+    usleep(300000);
+    for (auto& b : bufs) if (b.ptr && b.ptr != MAP_FAILED) munmap(b.ptr, b.len);
+    printf("[STEP 3] Calling close(vfd)...\n");
+    usleep(300000);
+    close(vfd);
+    printf("[STEP 4] close(vfd) returned! Closing media...\n");
+    close(mfd);
+    printf("[STEP 5] ALL CLEAN!\n");
     return 0;
 }

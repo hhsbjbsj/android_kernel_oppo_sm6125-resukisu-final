@@ -387,36 +387,40 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                 "\ttlv->len = __cpu_to_le16(sizeof(*cmd));\n"
             )
             target_wt3 = "\tptr += sizeof(*tlv);\n\tptr += sizeof(*cmd);\n"
-            if target_wt0 in wt_text and target_wt1 in wt_text and target_wt2 in wt_text and target_wt3 in wt_text:
-                rep_wt0 = (
-                    "extern unsigned int ath10k_pchm30_vdev_quirk;\n"
-                    + target_wt0
-                    + "\tsize_t ext_cmd_pad = (ath10k_pchm30_vdev_quirk & 4) ? 20 : 0;\n"
-                )
-                rep_wt1 = (
-                    "\t/* pchm30_vdev_ext_tlv */\n"
-                    "\tlen = (sizeof(*tlv) + sizeof(*cmd) + ext_cmd_pad) +\n"
-                    "\t      (sizeof(*tlv) + sizeof(*ch)) +\n"
-                    "\t      (sizeof(*tlv) + 0);\n"
-                )
-                rep_wt2 = (
-                    "\ttlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_VDEV_START_REQUEST_CMD);\n"
-                    "\ttlv->len = __cpu_to_le16(sizeof(*cmd) + ext_cmd_pad);\n"
-                )
-                rep_wt3 = (
-                    "\tif (ext_cmd_pad >= 8) {\n"
-                    "\t\t__le32 *ext = (__le32 *)((u8 *)cmd + sizeof(*cmd));\n"
-                    "\t\text[0] = __cpu_to_le32(1);\n"
-                    "\t\text[1] = __cpu_to_le32(1);\n"
-                    "\t}\n"
-                    "\tptr += sizeof(*tlv);\n\tptr += sizeof(*cmd) + ext_cmd_pad;\n"
-                )
-                wt_text = wt_text.replace(target_wt0, rep_wt0, 1)
-                wt_text = wt_text.replace(target_wt1, rep_wt1, 1)
-                wt_text = wt_text.replace(target_wt2, rep_wt2, 1)
-                wt_text = wt_text.replace(target_wt3, rep_wt3, 1)
-                ath_wmi_tlv.write_text(wt_text, encoding="utf-8")
-                print("[PASS] Added optional WLAN.HL.3.x extended vdev_start TLV to drivers/net/wireless/ath/ath10k/wmi-tlv.c")
+            pos0 = wt_text.find(target_wt0)
+            if pos0 >= 0:
+                head = wt_text[:pos0]
+                tail = wt_text[pos0:]
+                if target_wt1 in tail and target_wt2 in tail and target_wt3 in tail:
+                    rep_wt0 = (
+                        "extern unsigned int ath10k_pchm30_vdev_quirk;\n"
+                        + target_wt0
+                        + "\tsize_t ext_cmd_pad = (ath10k_pchm30_vdev_quirk & 4) ? 20 : 0;\n"
+                    )
+                    rep_wt1 = (
+                        "\t/* pchm30_vdev_ext_tlv */\n"
+                        "\tlen = (sizeof(*tlv) + sizeof(*cmd) + ext_cmd_pad) +\n"
+                        "\t      (sizeof(*tlv) + sizeof(*ch)) +\n"
+                        "\t      (sizeof(*tlv) + 0);\n"
+                    )
+                    rep_wt2 = (
+                        "\ttlv->tag = __cpu_to_le16(WMI_TLV_TAG_STRUCT_VDEV_START_REQUEST_CMD);\n"
+                        "\ttlv->len = __cpu_to_le16(sizeof(*cmd) + ext_cmd_pad);\n"
+                    )
+                    rep_wt3 = (
+                        "\tif (ext_cmd_pad >= 8) {\n"
+                        "\t\t__le32 *ext = (__le32 *)((u8 *)cmd + sizeof(*cmd));\n"
+                        "\t\text[0] = __cpu_to_le32(1);\n"
+                        "\t\text[1] = __cpu_to_le32(1);\n"
+                        "\t}\n"
+                        "\tptr += sizeof(*tlv);\n\tptr += sizeof(*cmd) + ext_cmd_pad;\n"
+                    )
+                    tail = tail.replace(target_wt0, rep_wt0, 1)
+                    tail = tail.replace(target_wt1, rep_wt1, 1)
+                    tail = tail.replace(target_wt2, rep_wt2, 1)
+                    tail = tail.replace(target_wt3, rep_wt3, 1)
+                    ath_wmi_tlv.write_text(head + tail, encoding="utf-8")
+                    print("[PASS] Added optional WLAN.HL.3.x extended vdev_start TLV to drivers/net/wireless/ath/ath10k/wmi-tlv.c")
 
     ath_wmi = kernel_dir / "drivers/net/wireless/ath/ath10k/wmi.c"
     if ath_wmi.is_file():

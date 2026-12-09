@@ -199,6 +199,9 @@
 
 	pmic@3 {
 		vibrator@5700 {
+			compatible = "oppo,pchm30-pmi632-vibrator";
+			reg = <0x5700>;
+			qcom,vib-ldo-volt-uv = <3000000>;
 			status = "okay";
 		};
 	};
@@ -491,6 +494,20 @@
 		function = "gpio";
 		drive-strength = <2>;
 		bias-disable;
+	};
+
+	cci0_default: cci0-default-state {
+		pins = "gpio37", "gpio38";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	cci1_default: cci1-default-state {
+		pins = "gpio39", "gpio40";
+		function = "cci_i2c";
+		drive-strength = <2>;
+		bias-pull-up;
 	};
 };
 
@@ -828,6 +845,38 @@
 					opp-hz = /bits/ 64 <745000000>;
 					required-opps = <&rpmpd_opp_nom>;
 				};
+			};
+		};
+
+		cci: cci@5c0c000 {
+			compatible = "qcom,msm8996-cci";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			reg = <0x05c0c000 0x4000>;
+			interrupts = <GIC_SPI 207 IRQ_TYPE_EDGE_RISING>;
+			power-domains = <&gcc CAMSS_TOP_GDSC>;
+			clocks = <&gcc GCC_CAMSS_TOP_AHB_CLK>,
+				 <&gcc GCC_CAMSS_CCI_AHB_CLK>,
+				 <&gcc GCC_CAMSS_CCI_CLK>;
+			clock-names = "camss_top_ahb", "cci_ahb", "cci";
+			assigned-clocks = <&gcc GCC_CAMSS_CCI_CLK_SRC>;
+			assigned-clock-rates = <37500000>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&cci0_default &cci1_default>;
+			status = "okay";
+
+			cci_i2c0: i2c-bus@0 {
+				reg = <0>;
+				clock-frequency = <400000>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+			};
+
+			cci_i2c1: i2c-bus@1 {
+				reg = <1>;
+				clock-frequency = <400000>;
+				#address-cells = <1>;
+				#size-cells = <0>;
 			};
 		};
 	};

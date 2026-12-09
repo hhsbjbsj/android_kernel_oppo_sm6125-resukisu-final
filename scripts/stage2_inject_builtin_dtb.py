@@ -291,6 +291,20 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             )
         print("[PASS] Staged drivers/power/supply/power-oppo-pmi632-battery.c (built-in via CONFIG_POWER_SUPPLY=y)")
 
+    # 4c2. Stage PMI632 VIB_LDO /sys/class/leds/vibrator driver (built-in via CONFIG_LEDS_CLASS=y)
+    vib_src = repo_root / "kernel/drivers/vibrator-oppo-pmi632-ldo.c"
+    if vib_src.is_file():
+        leds_dir = kernel_dir / "drivers/leds"
+        shutil.copy2(vib_src, leds_dir / "vibrator-oppo-pmi632-ldo.c")
+        lmk = leds_dir / "Makefile"
+        lmk_text = lmk.read_text(encoding="utf-8")
+        if "vibrator-oppo-pmi632-ldo.o" not in lmk_text:
+            lmk.write_text(
+                lmk_text.rstrip() + "\nobj-$(CONFIG_LEDS_CLASS) += vibrator-oppo-pmi632-ldo.o\n",
+                encoding="utf-8",
+            )
+        print("[PASS] Staged drivers/leds/vibrator-oppo-pmi632-ldo.c (built-in via CONFIG_LEDS_CLASS=y)")
+
     # 4d. Allow Android 17 wificond NL80211_CMD_TRIGGER_SCAN on WCN3990 ath10k_snoc:
     #     gracefully strip NL80211_SCAN_FLAG_RANDOM_ADDR when wiphy lacks random-MAC scan feature instead of -EOPNOTSUPP (95)!
     nl80211_c = kernel_dir / "net/wireless/nl80211.c"

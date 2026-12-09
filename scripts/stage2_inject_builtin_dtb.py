@@ -318,7 +318,7 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
         am_text = ath_mac.read_text(encoding="utf-8")
         if "pchm30_sta_pre_peer" not in am_text:
             # 1) Pre-create BSSID peer before STA WMI_VDEV_START_REQUEST (and clean up on failure)
-            target_m_decl = "\tstruct wmi_vdev_start_request_arg arg = {};\n\tint ret = 0;\n"
+            target_m_decl = "\tstruct ath10k *ar = arvif->ar;\n\tstruct wmi_vdev_start_request_arg arg = {};\n\tint ret = 0;\n"
             if target_m_decl not in am_text:
                 raise SystemExit("[FATAL] Could not locate ath10k_vdev_start_restart locals in ath10k/mac.c")
             am_text = am_text.replace(

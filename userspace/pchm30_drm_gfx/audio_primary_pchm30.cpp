@@ -41,6 +41,7 @@ struct pchm30_audio_device {
     int active_out_count;
     bool pcm_out_busy[2];
     bool pcm_in_busy;
+    audio_patch_handle_t next_patch_handle;
 };
 
 struct pchm30_stream_out {
@@ -840,6 +841,53 @@ static void adev_close_input_stream(struct audio_hw_device*,
 
 static int adev_dump(const struct audio_hw_device*, int) { return 0; }
 
+static int adev_create_audio_patch(struct audio_hw_device* dev,
+                                   unsigned int num_sources,
+                                   const struct audio_port_config* sources,
+                                   unsigned int num_sinks,
+                                   const struct audio_port_config* sinks,
+                                   audio_patch_handle_t* handle) {
+    auto* adev = reinterpret_cast<struct pchm30_audio_device*>(dev);
+    if (!handle) return -EINVAL;
+    pthread_mutex_lock(&adev->lock);
+    audio_devices_t out_devs = AUDIO_DEVICE_NONE;
+    for (unsigned int i = 0; i < num_sinks && sinks; ++i) {
+        if (sinks[i].type == AUDIO_PORT_TYPE_DEVICE &&
+            sinks[i].role == AUDIO_PORT_ROLE_SINK) {
+            out_devs = static_cast<audio_devices_t>(out_devs | sinks[i].ext.device.type);
+        }
+    }
+    if (out_devs != AUDIO_DEVICE_NONE && out_devs != adev->out_device) {
+        adev->out_device = out_devs;
+        if (adev->active_out_count > 0) {
+            apply_out_route_locked(adev, adev->out_device, true);
+        }
+    }
+    for (unsigned int i = 0; i < num_sources && sources; ++i) {
+        if (sources[i].type == AUDIO_PORT_TYPE_DEVICE &&
+            sources[i].role == AUDIO_PORT_ROLE_SOURCE) {
+            adev->in_device = sources[i].ext.device.type;
+        }
+    }
+    if (*handle == AUDIO_PATCH_HANDLE_NONE) {
+        if (adev->next_patch_handle <= 0) adev->next_patch_handle = 1;
+        *handle = adev->next_patch_handle++;
+    }
+    ALOGI("create_audio_patch: handle=%d out_dev=0x%x in_dev=0x%x",
+          *handle, adev->out_device, adev->in_device);
+    pthread_mutex_unlock(&adev->lock);
+    return 0;
+}
+
+static int adev_release_audio_patch(struct audio_hw_device*, audio_patch_handle_t) { return 0; }
+static int adev_get_audio_port(struct audio_hw_device*, struct audio_port*) { return 0; }
+static int adev_set_audio_port_config(struct audio_hw_device*, const struct audio_port_config*) { return 0; }
+static int adev_get_microphones(const struct audio_hw_device*,
+                                struct audio_microphone_characteristic_t*,
+                                size_t*) { return -ENOSYS; }
+static int adev_add_device_effect(struct audio_hw_device*, audio_port_handle_t, effect_handle_t) { return 0; }
+static int adev_remove_device_effect(struct audio_hw_device*, audio_port_handle_t, effect_handle_t) { return 0; }
+
 static int adev_close(hw_device_t* device) {
     auto* adev = reinterpret_cast<struct pchm30_audio_device*>(device);
     if (!adev) return 0;
@@ -886,7 +934,14 @@ static int adev_open(const hw_module_t* module, const char* name, hw_device_t** 
     adev->hw_dev.close_output_stream = adev_close_output_stream;
     adev->hw_dev.open_input_stream = adev_open_input_stream;
     adev->hw_dev.close_input_stream = adev_close_input_stream;
+    adev->hw_dev.get_microphones = adev_get_microphones;
     adev->hw_dev.dump = adev_dump;
+    adev->hw_dev.create_audio_patch = adev_create_audio_patch;
+    adev->hw_dev.release_audio_patch = adev_release_audio_patch;
+    adev->hw_dev.get_audio_port = adev_get_audio_port;
+    adev->hw_dev.set_audio_port_config = adev_set_audio_port_config;
+    adev->hw_dev.add_device_effect = adev_add_device_effect;
+    adev->hw_dev.remove_device_effect = adev_remove_device_effect;
 
     *device = &adev->hw_dev.common;
     ALOGI("OPPO A11x PCHM30 Linux 6.12 Audio HAL initialized (mixer=%s)",

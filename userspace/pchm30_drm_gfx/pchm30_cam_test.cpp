@@ -279,6 +279,15 @@ int main(int argc, char** argv) {
         return 3;
     }
 
+    if (argc > 4 && strcmp(argv[4], "links_only") == 0) {
+        printf("[DIAG links_only] Sleeping 500ms then calling close(vfd) WITHOUT STREAMON...\n");
+        usleep(500000);
+        close(vfd);
+        printf("[DIAG links_only] SURVIVED close(vfd) WITH LINKS!\n");
+        close(mfd);
+        return 0;
+    }
+
     struct v4l2_format vf{};
     vf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
     vf.fmt.pix_mp.width = W;
@@ -396,6 +405,17 @@ int main(int argc, char** argv) {
     printf("[STEP 2] VIDIOC_STREAMOFF returned! Unmapping...\n");
     usleep(300000);
     for (auto& b : bufs) if (b.ptr && b.ptr != MAP_FAILED) munmap(b.ptr, b.len);
+    if (argc > 4 && strcmp(argv[4], "reqbufs_zero") == 0) {
+        printf("[STEP 2b] Calling REQBUFS(0) BEFORE close(vfd)...\n");
+        usleep(300000);
+        struct v4l2_requestbuffers req0{};
+        req0.count = 0;
+        req0.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        req0.memory = V4L2_MEMORY_MMAP;
+        int rr = xioctl(vfd, VIDIOC_REQBUFS, &req0);
+        printf("[STEP 2c] REQBUFS(0) returned rc=%d! Waiting 2s...\n", rr);
+        sleep(2);
+    }
     printf("[STEP 3] Calling close(vfd)...\n");
     usleep(300000);
     close(vfd);

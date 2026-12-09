@@ -88,6 +88,7 @@ using ndk::ScopedAStatus;
 
 static constexpr const char* kProviderName = "android.hardware.camera.provider.ICameraProvider/internal/0";
 static constexpr const char* kCam0Id       = "device@1.3/internal/0";
+static constexpr const char* kCam1Id       = "device@1.3/internal/1";
 
 static int64_t monotonic_ns() {
     struct timespec ts{};
@@ -155,7 +156,7 @@ private:
     camera_metadata_t* m_ = nullptr;
 };
 
-static aidl_dev::CameraMetadata buildStaticCharacteristics() {
+static aidl_dev::CameraMetadata buildStaticCharacteristics(bool is_front) {
     MetaBuilder mb(256, 16384);
 
     // Hardware level & capabilities
@@ -167,7 +168,7 @@ static aidl_dev::CameraMetadata buildStaticCharacteristics() {
     mb.addU8(ANDROID_REQUEST_PIPELINE_MAX_DEPTH, {4});
 
     // Lens & sensor geometry (HI846 8MP binned 1632x1224 -> 816x612 fast SoftISP, upscaled cleanly to 1632x1224)
-    mb.addU8(ANDROID_LENS_FACING, {ANDROID_LENS_FACING_BACK});
+    mb.addU8(ANDROID_LENS_FACING, {uint8_t(is_front ? ANDROID_LENS_FACING_FRONT : ANDROID_LENS_FACING_BACK)});
     mb.addF32(ANDROID_LENS_INFO_AVAILABLE_APERTURES, {2.3f});
     mb.addF32(ANDROID_LENS_INFO_AVAILABLE_FOCAL_LENGTHS, {1.66f});
     mb.addF32(ANDROID_LENS_INFO_AVAILABLE_FILTER_DENSITIES, {0.0f});
@@ -176,7 +177,7 @@ static aidl_dev::CameraMetadata buildStaticCharacteristics() {
     mb.addF32(ANDROID_LENS_INFO_MINIMUM_FOCUS_DISTANCE, {0.0f}); // Fixed focus ultrawide
     mb.addU8(ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION, {ANDROID_LENS_INFO_FOCUS_DISTANCE_CALIBRATION_UNCALIBRATED});
 
-    mb.addI32(ANDROID_SENSOR_ORIENTATION, {90});
+    mb.addI32(ANDROID_SENSOR_ORIENTATION, {is_front ? 270 : 90});
     mb.addI32(ANDROID_SENSOR_INFO_ACTIVE_ARRAY_SIZE, {0, 0, 1632, 1224});
     mb.addI32(ANDROID_SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE, {0, 0, 1632, 1224});
     mb.addI32(ANDROID_SENSOR_INFO_PIXEL_ARRAY_SIZE, {1632, 1224});
@@ -550,15 +551,91 @@ private:
     }
 
     void runLoop() {
-        int mfd = open("/dev/media0", O_RDWR);
-        if (mfd < 0) {
-            ALOGE("open /dev/media0 failed: %s", strerror(errno));
+        if (!initPipelineOnce()) {
+            ALOGE("V4L2CamEngine initPipelineOnce failed");
             return;
+        }
+
+        for (uint32_t i = 0; i < bufs_.size(); ++i) {
+            struct v4l2_buffer b{};
+            struct v4l2_plane pl{};
+            b.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+            b.memory = V4L2_MEMORY_MMAP;
+            b.index = i;
+            b.length = 1;
+            b.m.planes = &pl;
+            xioctl(vfd_, VIDIOC_QBUF, &b);
+        }
+
+        int type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+        if (xioctl(vfd_, VIDIOC_STREAMON, &type) < 0) {
+            ALOGE("STREAMON failed: %s", strerror(errno));
+            return;
+        }
+        ALOGI("V4L2CamEngine streaming HI846 %ux%u -> %ux%u RGB SoftISP", kRawW, kRawH, kRgbW, kRgbH);
+
+        std::vector<uint8_t> tmp_rgb;
+        int ae_tick = 0;
+        while (running_.load()) {
+            struct pollfd pfd{vfd_, POLLIN, 0};
+            int pr = poll(&pfd, 1, 200);
+            if (pr <= 0) continue;
+
+            struct v4l2_buffer b{};
+            struct v4l2_plane pl{};
+            b.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+            b.memory = V4L2_MEMORY_MMAP;
+            b.length = 1;
+            b.m.planes = &pl;
+            if (xioctl(vfd_, VIDIOC_DQBUF, &b) < 0) continue;
+
+            const uint8_t* raw = static_cast<const uint8_t*>(bufs_[b.index].ptr);
+            float mean_luma = debayerAndStats(raw, stride_, tmp_rgb);
+            xioctl(vfd_, VIDIOC_QBUF, &b);
+
+            int64_t ts = monotonic_ns();
+            {
+                std::lock_guard<std::mutex> lk(frame_mu_);
+                latest_rgb_.swap(tmp_rgb);
+                frame_ts_ns_ = ts;
+                frame_seq_++;
+            }
+            frame_cv_.notify_all();
+
+            // Simple smooth Auto-Exposure every 3 frames (target luma ~105/255)
+            if (sfd_ >= 0 && (++ae_tick % 3) == 0) {
+                if (mean_luma < 85.0f) {
+                    if (cur_exp_ < 2450) cur_exp_ = std::min(2500, cur_exp_ + 180);
+                    else cur_gain_ = std::min(240, cur_gain_ + 16);
+                } else if (mean_luma > 135.0f) {
+                    if (cur_gain_ > 0) cur_gain_ = std::max(0, cur_gain_ - 16);
+                    else cur_exp_ = std::max(40, cur_exp_ - 150);
+                }
+                struct v4l2_control c1{V4L2_CID_EXPOSURE, cur_exp_};
+                xioctl(sfd_, VIDIOC_S_CTRL, &c1);
+                struct v4l2_control c2{V4L2_CID_ANALOGUE_GAIN, cur_gain_ & ~7};
+                xioctl(sfd_, VIDIOC_S_CTRL, &c2);
+            }
+        }
+
+        // Clean pause via VIDIOC_STREAMOFF while keeping vfd_ & mmap buffers persistent for instant reopen
+        xioctl(vfd_, VIDIOC_STREAMOFF, &type);
+        ALOGI("V4L2CamEngine stream paused cleanly (vfd kept warm)");
+    }
+
+    struct Buf { void* ptr = nullptr; size_t len = 0; };
+
+    bool initPipelineOnce() {
+        if (vfd_ >= 0) return true;
+        mfd_ = open("/dev/media0", O_RDWR);
+        if (mfd_ < 0) {
+            ALOGE("open /dev/media0 failed: %s", strerror(errno));
+            return false;
         }
         std::vector<Entity> ents;
         struct media_entity_desc ed{};
         ed.id = MEDIA_ENT_ID_FLAG_NEXT;
-        while (xioctl(mfd, MEDIA_IOC_ENUM_ENTITIES, &ed) == 0) {
+        while (xioctl(mfd_, MEDIA_IOC_ENUM_ENTITIES, &ed) == 0) {
             Entity e{ed.id, ed.name, (ed.dev.major || ed.dev.minor) ? findDevnode(ed.dev.major, ed.dev.minor) : ""};
             ents.push_back(e);
             ed.id |= MEDIA_ENT_ID_FLAG_NEXT;
@@ -575,13 +652,13 @@ private:
         const Entity* video  = findEnt("msm_vfe0_video0");
         if (!sensor || !csiphy || !csid || !ispif || !rdi || !video) {
             ALOGE("Missing CAMSS media entity");
-            close(mfd);
-            return;
+            close(mfd_); mfd_ = -1;
+            return false;
         }
 
-        setupLink(mfd, *csiphy, 1, *csid,  0);
-        setupLink(mfd, *csid,   1, *ispif, 0);
-        setupLink(mfd, *ispif,  1, *rdi,   0);
+        setupLink(mfd_, *csiphy, 1, *csid,  0);
+        setupLink(mfd_, *csid,   1, *ispif, 0);
+        setupLink(mfd_, *ispif,  1, *rdi,   0);
 
         constexpr uint32_t CODE = MEDIA_BUS_FMT_SGBRG10_1X10;
         setSubdevFmt(*sensor, 0, kRawW, kRawH, CODE);
@@ -594,22 +671,20 @@ private:
         setSubdevFmt(*rdi,    0, kRawW, kRawH, CODE);
         setSubdevFmt(*rdi,    1, kRawW, kRawH, CODE);
 
-        int sfd = open(sensor->devpath.c_str(), O_RDWR);
-        int cur_exp = 1800;
-        int cur_gain = 64;
-        if (sfd >= 0) {
-            struct v4l2_control c1{V4L2_CID_EXPOSURE, cur_exp};
-            xioctl(sfd, VIDIOC_S_CTRL, &c1);
-            struct v4l2_control c2{V4L2_CID_ANALOGUE_GAIN, cur_gain};
-            xioctl(sfd, VIDIOC_S_CTRL, &c2);
+        sfd_ = open(sensor->devpath.c_str(), O_RDWR);
+        if (sfd_ >= 0) {
+            struct v4l2_control c1{V4L2_CID_EXPOSURE, cur_exp_};
+            xioctl(sfd_, VIDIOC_S_CTRL, &c1);
+            struct v4l2_control c2{V4L2_CID_ANALOGUE_GAIN, cur_gain_};
+            xioctl(sfd_, VIDIOC_S_CTRL, &c2);
         }
 
-        int vfd = open(video->devpath.c_str(), O_RDWR);
-        if (vfd < 0) {
+        vfd_ = open(video->devpath.c_str(), O_RDWR);
+        if (vfd_ < 0) {
             ALOGE("open %s failed: %s", video->devpath.c_str(), strerror(errno));
-            if (sfd >= 0) close(sfd);
-            close(mfd);
-            return;
+            if (sfd_ >= 0) { close(sfd_); sfd_ = -1; }
+            close(mfd_); mfd_ = -1;
+            return false;
         }
 
         struct v4l2_format vf{};
@@ -619,25 +694,28 @@ private:
         vf.fmt.pix_mp.pixelformat = V4L2_PIX_FMT_SGBRG10P;
         vf.fmt.pix_mp.field = V4L2_FIELD_NONE;
         vf.fmt.pix_mp.num_planes = 1;
-        if (xioctl(vfd, VIDIOC_S_FMT, &vf) < 0) {
+        if (xioctl(vfd_, VIDIOC_S_FMT, &vf) < 0) {
             ALOGE("VIDIOC_S_FMT failed: %s", strerror(errno));
-            close(vfd); if (sfd >= 0) close(sfd); close(mfd);
-            return;
+            close(vfd_); vfd_ = -1;
+            if (sfd_ >= 0) { close(sfd_); sfd_ = -1; }
+            close(mfd_); mfd_ = -1;
+            return false;
         }
-        uint32_t stride = vf.fmt.pix_mp.plane_fmt[0].bytesperline;
+        stride_ = vf.fmt.pix_mp.plane_fmt[0].bytesperline;
 
         struct v4l2_requestbuffers req{};
         req.count = 4;
         req.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
         req.memory = V4L2_MEMORY_MMAP;
-        if (xioctl(vfd, VIDIOC_REQBUFS, &req) < 0) {
+        if (xioctl(vfd_, VIDIOC_REQBUFS, &req) < 0) {
             ALOGE("REQBUFS failed: %s", strerror(errno));
-            close(vfd); if (sfd >= 0) close(sfd); close(mfd);
-            return;
+            close(vfd_); vfd_ = -1;
+            if (sfd_ >= 0) { close(sfd_); sfd_ = -1; }
+            close(mfd_); mfd_ = -1;
+            return false;
         }
 
-        struct Buf { void* ptr = nullptr; size_t len = 0; };
-        std::vector<Buf> bufs(req.count);
+        bufs_.resize(req.count);
         for (uint32_t i = 0; i < req.count; ++i) {
             struct v4l2_buffer b{};
             struct v4l2_plane pl{};
@@ -646,72 +724,20 @@ private:
             b.index = i;
             b.length = 1;
             b.m.planes = &pl;
-            if (xioctl(vfd, VIDIOC_QUERYBUF, &b) < 0) break;
-            bufs[i].len = pl.length;
-            bufs[i].ptr = mmap(nullptr, pl.length, PROT_READ | PROT_WRITE, MAP_SHARED, vfd, pl.m.mem_offset);
-            xioctl(vfd, VIDIOC_QBUF, &b);
+            if (xioctl(vfd_, VIDIOC_QUERYBUF, &b) < 0) break;
+            bufs_[i].len = pl.length;
+            bufs_[i].ptr = mmap(nullptr, pl.length, PROT_READ | PROT_WRITE, MAP_SHARED, vfd_, pl.m.mem_offset);
         }
-
-        int type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-        if (xioctl(vfd, VIDIOC_STREAMON, &type) < 0) {
-            ALOGE("STREAMON failed: %s", strerror(errno));
-            for (auto& b : bufs) if (b.ptr && b.ptr != MAP_FAILED) munmap(b.ptr, b.len);
-            close(vfd); if (sfd >= 0) close(sfd); close(mfd);
-            return;
-        }
-        ALOGI("V4L2CamEngine streaming HI846 %ux%u -> %ux%u RGB SoftISP", kRawW, kRawH, kRgbW, kRgbH);
-
-        std::vector<uint8_t> tmp_rgb;
-        int ae_tick = 0;
-        while (running_.load()) {
-            struct pollfd pfd{vfd, POLLIN, 0};
-            int pr = poll(&pfd, 1, 200);
-            if (pr <= 0) continue;
-
-            struct v4l2_buffer b{};
-            struct v4l2_plane pl{};
-            b.type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-            b.memory = V4L2_MEMORY_MMAP;
-            b.length = 1;
-            b.m.planes = &pl;
-            if (xioctl(vfd, VIDIOC_DQBUF, &b) < 0) continue;
-
-            const uint8_t* raw = static_cast<const uint8_t*>(bufs[b.index].ptr);
-            float mean_luma = debayerAndStats(raw, stride, tmp_rgb);
-            xioctl(vfd, VIDIOC_QBUF, &b);
-
-            int64_t ts = monotonic_ns();
-            {
-                std::lock_guard<std::mutex> lk(frame_mu_);
-                latest_rgb_.swap(tmp_rgb);
-                frame_ts_ns_ = ts;
-                frame_seq_++;
-            }
-            frame_cv_.notify_all();
-
-            // Simple smooth Auto-Exposure every 3 frames (target luma ~105/255)
-            if (sfd >= 0 && (++ae_tick % 3) == 0) {
-                if (mean_luma < 85.0f) {
-                    if (cur_exp < 2450) cur_exp = std::min(2500, cur_exp + 180);
-                    else cur_gain = std::min(240, cur_gain + 16);
-                } else if (mean_luma > 135.0f) {
-                    if (cur_gain > 0) cur_gain = std::max(0, cur_gain - 16);
-                    else cur_exp = std::max(40, cur_exp - 150);
-                }
-                struct v4l2_control c1{V4L2_CID_EXPOSURE, cur_exp};
-                xioctl(sfd, VIDIOC_S_CTRL, &c1);
-                struct v4l2_control c2{V4L2_CID_ANALOGUE_GAIN, cur_gain & ~7};
-                xioctl(sfd, VIDIOC_S_CTRL, &c2);
-            }
-        }
-
-        xioctl(vfd, VIDIOC_STREAMOFF, &type);
-        for (auto& b : bufs) if (b.ptr && b.ptr != MAP_FAILED) munmap(b.ptr, b.len);
-        close(vfd);
-        if (sfd >= 0) close(sfd);
-        close(mfd);
-        ALOGI("V4L2CamEngine stopped cleanly");
+        return true;
     }
+
+    int mfd_ = -1;
+    int sfd_ = -1;
+    int vfd_ = -1;
+    uint32_t stride_ = 0;
+    int cur_exp_ = 1800;
+    int cur_gain_ = 64;
+    std::vector<Buf> bufs_;
 
     uint8_t gamma_lut_[1024]{};
     float awb_r_ = 1.2f, awb_g_ = 1.0f, awb_b_ = 1.3f;
@@ -901,9 +927,14 @@ public:
 
                 aidl_dev::HalStream hs{};
                 hs.id = s.id;
-                hs.overrideFormat = (s.format == aidl_gfx::PixelFormat::IMPLEMENTATION_DEFINED)
-                                        ? aidl_gfx::PixelFormat::YCBCR_420_888
-                                        : s.format;
+                const uint64_t u64 = static_cast<uint64_t>(s.usage);
+                const bool is_video = (u64 & static_cast<uint64_t>(aidl_gfx::BufferUsage::VIDEO_ENCODER)) != 0;
+                if (s.format == aidl_gfx::PixelFormat::IMPLEMENTATION_DEFINED) {
+                    hs.overrideFormat = is_video ? aidl_gfx::PixelFormat::YCBCR_420_888
+                                                 : aidl_gfx::PixelFormat::RGBA_8888;
+                } else {
+                    hs.overrideFormat = s.format;
+                }
                 hs.producerUsage = static_cast<aidl_gfx::BufferUsage>(
                     static_cast<int64_t>(aidl_gfx::BufferUsage::CPU_WRITE_OFTEN) |
                     static_cast<int64_t>(aidl_gfx::BufferUsage::CAMERA_OUTPUT));
@@ -1168,8 +1199,8 @@ private:
 // ============================================================================
 class Pchm30CameraDevice : public aidl_dev::BnCameraDevice {
 public:
-    explicit Pchm30CameraDevice(std::shared_ptr<V4L2CamEngine> cam)
-        : cam_(std::move(cam)), chars_(buildStaticCharacteristics()) {}
+    Pchm30CameraDevice(std::shared_ptr<V4L2CamEngine> cam, bool is_front)
+        : cam_(std::move(cam)), is_front_(is_front), chars_(buildStaticCharacteristics(is_front)) {}
 
     ScopedAStatus getCameraCharacteristics(aidl_dev::CameraMetadata* out) override {
         *out = chars_;
@@ -1235,6 +1266,7 @@ public:
 
 private:
     std::shared_ptr<V4L2CamEngine> cam_;
+    bool is_front_ = false;
     aidl_dev::CameraMetadata chars_;
 };
 
@@ -1244,7 +1276,8 @@ private:
 class Pchm30CameraProvider : public aidl_prov::BnCameraProvider {
 public:
     Pchm30CameraProvider() : cam_(std::make_shared<V4L2CamEngine>()) {
-        dev0_ = ndk::SharedRefBase::make<Pchm30CameraDevice>(cam_);
+        dev0_ = ndk::SharedRefBase::make<Pchm30CameraDevice>(cam_, false);
+        dev1_ = ndk::SharedRefBase::make<Pchm30CameraDevice>(cam_, true);
     }
 
     ScopedAStatus setCallback(const std::shared_ptr<aidl_prov::ICameraProviderCallback>& cb) override {
@@ -1262,7 +1295,8 @@ public:
         out->clear();
         if (access("/dev/media0", F_OK) == 0) {
             out->push_back(kCam0Id);
-            ALOGI("CameraProvider::getCameraIdList() -> [%s]", kCam0Id);
+            out->push_back(kCam1Id);
+            ALOGI("CameraProvider::getCameraIdList() -> [%s, %s]", kCam0Id, kCam1Id);
         } else {
             ALOGW("CameraProvider::getCameraIdList() -> [] (/dev/media0 missing)");
         }
@@ -1274,6 +1308,10 @@ public:
         ALOGI("CameraProvider::getCameraDeviceInterface(%s)", name.c_str());
         if (name == kCam0Id) {
             *out = dev0_;
+            return ScopedAStatus::ok();
+        }
+        if (name == kCam1Id) {
+            *out = dev1_;
             return ScopedAStatus::ok();
         }
         return camStatus(aidl_cam::Status::ILLEGAL_ARGUMENT);
@@ -1297,6 +1335,7 @@ public:
 private:
     std::shared_ptr<V4L2CamEngine> cam_;
     std::shared_ptr<Pchm30CameraDevice> dev0_;
+    std::shared_ptr<Pchm30CameraDevice> dev1_;
     std::shared_ptr<aidl_prov::ICameraProviderCallback> cb_;
 };
 

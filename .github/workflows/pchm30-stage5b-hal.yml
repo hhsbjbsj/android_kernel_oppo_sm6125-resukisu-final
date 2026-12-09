@@ -7,6 +7,7 @@ on:
       - pchm30-gki-6.12-stage1
     paths:
       - 'userspace/pchm30_soft_keymint/**'
+      - 'userspace/pchm30_first_stage/**'
       - '.github/workflows/pchm30-stage5b-hal.yml'
 
 permissions:
@@ -40,9 +41,14 @@ jobs:
             userspace/pchm30_soft_keymint/main.cpp \
             -llog -ldl \
             -o out/stage5b_hal/pchm30_soft_keymint
-          file out/stage5b_hal/pchm30_soft_keymint
+          sudo apt-get update -qq && sudo apt-get install -y -qq gcc-aarch64-linux-gnu
+          aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra \
+            userspace/pchm30_first_stage/init.c \
+            -o out/stage5b_hal/pchm30_first_stage_init
+          aarch64-linux-gnu-strip out/stage5b_hal/pchm30_first_stage_init
+          file out/stage5b_hal/pchm30_soft_keymint out/stage5b_hal/pchm30_first_stage_init
           readelf -d out/stage5b_hal/pchm30_soft_keymint | grep -E "NEEDED|INTERP" || true
-          sha256sum out/stage5b_hal/pchm30_soft_keymint > out/stage5b_hal/SHA256SUMS.txt
+          sha256sum out/stage5b_hal/pchm30_soft_keymint out/stage5b_hal/pchm30_first_stage_init > out/stage5b_hal/SHA256SUMS.txt
           cat out/stage5b_hal/SHA256SUMS.txt
 
       - name: Publish rolling pre-release gki-6.12-stage5b-hal
@@ -52,9 +58,9 @@ jobs:
           set -euo pipefail
           TAG="gki-6.12-stage5b-hal"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" out/stage5b_hal/pchm30_soft_keymint out/stage5b_hal/SHA256SUMS.txt --clobber
+            gh release upload "$TAG" out/stage5b_hal/pchm30_soft_keymint out/stage5b_hal/pchm30_first_stage_init out/stage5b_hal/SHA256SUMS.txt --clobber
           else
-            gh release create "$TAG" out/stage5b_hal/pchm30_soft_keymint out/stage5b_hal/SHA256SUMS.txt \
-              --prerelease --title "PCHM30 Stage 5B Soft KeyMint V5 HAL (ARM64)" \
-              --notes "Pure-software Android 17 KeyMint V5 / SecureClock / SharedSecret / RKP HAL for PCHM30 on Linux 6.12."
+            gh release create "$TAG" out/stage5b_hal/pchm30_soft_keymint out/stage5b_hal/pchm30_first_stage_init out/stage5b_hal/SHA256SUMS.txt \
+              --prerelease --title "PCHM30 Stage 5B Soft KeyMint V5 & First-Stage Init (ARM64)" \
+              --notes "Pure-software Android 17 KeyMint V5 HAL + deterministic RAM-only first-stage init for PCHM30 on Linux 6.12."
           fi

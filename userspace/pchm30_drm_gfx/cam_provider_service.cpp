@@ -485,7 +485,8 @@ private:
         for (uint32_t by = 0; by < kRgbH; ++by) {
             const uint8_t* r0 = raw + (by * 2) * stride;     // G B G B ...
             const uint8_t* r1 = raw + (by * 2 + 1) * stride; // R G R G ...
-            uint8_t* out = rgb.data() + by * kRgbW * 3;
+            // Rotate 180 deg to match OPPO A11x physical mount (stock libmmcamera_hi846 uses 0x000e=0x0200 vs mainline 0x0100)
+            uint8_t* out = rgb.data() + (kRgbH - 1 - by) * kRgbW * 3;
             for (uint32_t bx = 0; bx < kRgbW; bx += 2) {
                 // 4 raw pixels = 5 bytes -> 2 output RGB pixels
                 const uint8_t* p0 = r0 + (bx / 2) * 5;
@@ -515,22 +516,25 @@ private:
                     sumB += b0c + b1c;
                 }
 
+                uint32_t dx0 = (kRgbW - 1) - bx;
+                uint32_t dx1 = dx0 - 1;
+
                 int ir0 = std::min(1023, int(r0c * gR) + 64);
                 int ig0 = std::min(1023, int(g0c * gG) + 64);
                 int ib0 = std::min(1023, int(b0c * gB) + 64);
-                out[bx * 3 + 0] = gamma_lut_[ir0];
-                out[bx * 3 + 1] = gamma_lut_[ig0];
-                out[bx * 3 + 2] = gamma_lut_[ib0];
+                out[dx0 * 3 + 0] = gamma_lut_[ir0];
+                out[dx0 * 3 + 1] = gamma_lut_[ig0];
+                out[dx0 * 3 + 2] = gamma_lut_[ib0];
 
                 int ir1 = std::min(1023, int(r1c * gR) + 64);
                 int ig1 = std::min(1023, int(g1c * gG) + 64);
                 int ib1 = std::min(1023, int(b1c * gB) + 64);
-                out[bx * 3 + 3] = gamma_lut_[ir1];
-                out[bx * 3 + 4] = gamma_lut_[ig1];
-                out[bx * 3 + 5] = gamma_lut_[ib1];
+                out[dx1 * 3 + 0] = gamma_lut_[ir1];
+                out[dx1 * 3 + 1] = gamma_lut_[ig1];
+                out[dx1 * 3 + 2] = gamma_lut_[ib1];
 
                 if ((by & 7) == 0) {
-                    lumaSum += out[bx * 3 + 1] + out[bx * 3 + 4];
+                    lumaSum += out[dx0 * 3 + 1] + out[dx1 * 3 + 1];
                 }
             }
         }
@@ -768,7 +772,8 @@ static void stbi_vec_cb(void* ctx, void* data, int size) {
 
 static bool writeRgbToGrallocBuffer(const std::vector<uint8_t>& src_rgb, uint32_t sw, uint32_t sh,
                                     int dmabuf_fd, const pchm30_handle_t& ph,
-                                    uint32_t stream_w, uint32_t stream_h, int32_t stream_fmt) {
+                                    uint32_t stream_w, uint32_t stream_h, int32_t stream_fmt,
+                                    int32_t jpeg_orient = 0) {
     uint64_t map_size = pchm30_u64(ph.alloc_size_lo, ph.alloc_size_hi);
     if (dmabuf_fd < 0 || map_size == 0) return false;
 
@@ -786,22 +791,37 @@ static bool writeRgbToGrallocBuffer(const std::vector<uint8_t>& src_rgb, uint32_
     uint32_t dh = ph.height ? ph.height : stream_h;
 
     if (ph.hal_format == PCHM30_FMT_BLOB || stream_fmt == PCHM30_FMT_BLOB) {
-        // Scale RGB to stream_w x stream_h if needed, encode JPEG, append camera3_jpeg_blob_t
-        std::vector<uint8_t> scaled(stream_w * stream_h * 3);
-        for (uint32_t y = 0; y < stream_h; ++y) {
-            uint32_t sy = (y * sh) / stream_h;
-            const uint8_t* srow = src_rgb.data() + sy * sw * 3;
-            uint8_t* drow = scaled.data() + y * stream_w * 3;
-            for (uint32_t x = 0; x < stream_w; ++x) {
-                uint32_t sx = (x * sw) / stream_w;
-                drow[x * 3 + 0] = srow[sx * 3 + 0];
-                drow[x * 3 + 1] = srow[sx * 3 + 1];
-                drow[x * 3 + 2] = srow[sx * 3 + 2];
+        // Scale & rotate RGB according to ANDROID_JPEG_ORIENTATION, encode JPEG, append camera3_jpeg_blob_t
+        int32_t rot = ((jpeg_orient % 360) + 360) % 360;
+        uint32_t jw = (rot == 90 || rot == 270) ? stream_h : stream_w;
+        uint32_t jh = (rot == 90 || rot == 270) ? stream_w : stream_h;
+        std::vector<uint8_t> scaled(jw * jh * 3);
+        for (uint32_t y = 0; y < jh; ++y) {
+            uint8_t* drow = scaled.data() + y * jw * 3;
+            for (uint32_t x = 0; x < jw; ++x) {
+                uint32_t sx, sy;
+                if (rot == 90) {
+                    sx = (y * sw) / jh;
+                    sy = ((jw - 1 - x) * sh) / jw;
+                } else if (rot == 180) {
+                    sx = ((jw - 1 - x) * sw) / jw;
+                    sy = ((jh - 1 - y) * sh) / jh;
+                } else if (rot == 270) {
+                    sx = ((jh - 1 - y) * sw) / jh;
+                    sy = (x * sh) / jw;
+                } else {
+                    sx = (x * sw) / jw;
+                    sy = (y * sh) / jh;
+                }
+                const uint8_t* sp = src_rgb.data() + (sy * sw + sx) * 3;
+                drow[x * 3 + 0] = sp[0];
+                drow[x * 3 + 1] = sp[1];
+                drow[x * 3 + 2] = sp[2];
             }
         }
         std::vector<uint8_t> jpg;
         jpg.reserve(256 * 1024);
-        stbi_write_jpg_to_func(stbi_vec_cb, &jpg, int(stream_w), int(stream_h), 3, scaled.data(), 88);
+        stbi_write_jpg_to_func(stbi_vec_cb, &jpg, int(jw), int(jh), 3, scaled.data(), 88);
 
         size_t max_jpg = (map_size > sizeof(camera3_jpeg_blob_t)) ? (map_size - sizeof(camera3_jpeg_blob_t)) : 0;
         size_t copy_sz = std::min(jpg.size(), max_jpg);
@@ -813,7 +833,7 @@ static bool writeRgbToGrallocBuffer(const std::vector<uint8_t>& src_rgb, uint32_
             blob.jpeg_size = static_cast<uint32_t>(copy_sz);
             memcpy(dst + (map_size - sizeof(camera3_jpeg_blob_t)), &blob, sizeof(blob));
         }
-        ALOGI("Encoded JPEG %ux%u -> %zu bytes (buf=%llu)", stream_w, stream_h, copy_sz, (unsigned long long)map_size);
+        ALOGI("Encoded JPEG %ux%u (rot=%d) -> %zu bytes (buf=%llu)", jw, jh, rot, copy_sz, (unsigned long long)map_size);
     } else if (ph.drm_fourcc == DRM_FORMAT_NV12 || ph.drm_fourcc == DRM_FORMAT_NV21) {
         bool is_nv21 = (ph.drm_fourcc == DRM_FORMAT_NV21);
         uint8_t* y_plane  = dst + ph.plane_offset[0];
@@ -1011,6 +1031,14 @@ public:
         for (const auto& req : requests) {
             PendingReq pr;
             pr.frameNumber = req.frameNumber;
+            if (!req.settings.metadata.empty()) {
+                const auto* meta = reinterpret_cast<const camera_metadata_t*>(req.settings.metadata.data());
+                camera_metadata_ro_entry_t ent{};
+                if (find_camera_metadata_ro_entry(meta, ANDROID_JPEG_ORIENTATION, &ent) == 0 && ent.count > 0) {
+                    last_jpeg_orient_.store(ent.data.i32[0]);
+                }
+            }
+            pr.jpegOrient = last_jpeg_orient_.load();
             for (const auto& ob : req.outputBuffers) {
                 PendingBuf pb;
                 pb.streamId = ob.streamId;
@@ -1074,6 +1102,7 @@ private:
     };
     struct PendingReq {
         int32_t frameNumber = 0;
+        int32_t jpegOrient = 90;
         std::vector<PendingBuf> outputs;
     };
 
@@ -1156,7 +1185,8 @@ private:
                     }
                     if (cb.fd >= 0) {
                         ok = writeRgbToGrallocBuffer(rgb, V4L2CamEngine::kRgbW, V4L2CamEngine::kRgbH,
-                                                     cb.fd, cb.handle, uint32_t(si.width), uint32_t(si.height), si.format);
+                                                     cb.fd, cb.handle, uint32_t(si.width), uint32_t(si.height), si.format,
+                                                     pr.jpegOrient);
                     }
                 }
 
@@ -1197,6 +1227,7 @@ private:
     std::deque<PendingReq> pending_;
     std::atomic<bool> req_running_{false};
     std::atomic<bool> flushing_{false};
+    std::atomic<int32_t> last_jpeg_orient_{90};
     std::thread req_thread_;
 };
 

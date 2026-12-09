@@ -125,16 +125,15 @@ SAFE_RAM_FSTAB = """\
 
 KEYMINT_RC = """\
 # PCHM30 Linux 6.12 Stage 5B RAM-only KeyMint V5 + USB ADB + diagnostic logger
+# Bind-mounted over /system/etc/init/drmserver.rc so it runs in full system init context!
 on early-init
-    setprop ro.adb.secure 0
-    setprop ro.debuggable 1
     setprop sys.usb.controller 4e00000.dwc3
     start pchm30_pmsg_logger
 
 on init
     start keymaster-4-0
 
-# Do NOT set sys.usb.configfs=1 early; wait for init.qcom.usb.rc to mount /dev/usb-ffs/adb first!
+# Wait for init.qcom.usb.rc to mount /dev/usb-ffs/adb and set sys.usb.configfs=1
 on property:sys.usb.configfs=1
     setprop sys.usb.controller 4e00000.dwc3
     setprop persist.sys.usb.config adb
@@ -147,7 +146,7 @@ service pchm30_pmsg_logger /system/bin/sh /debug_ramdisk/hal612/dump_to_pmsg.sh
     stdio_to_kmsg
     oneshot
 
-service keymaster-4-0 /debug_ramdisk/hal612/pchm30_soft_keymint
+service keymaster-4-0 /system/bin/drmserver
     class early_hal
     user root
     group system drmrpc
@@ -243,13 +242,15 @@ done
 
 BIND_MOUNTS_TXT = """\
 # Applied by pchm30_first_stage_init BEFORE /system/bin/init selinux_setup starts
+# Note: /system is SAR rootfs, so /system/bin/* lives at /system/system/bin/* pre-switch_root!
 /system/debug_ramdisk/hal612/fstab.qcom          /system/system_ext/etc/pchm30/fstab.qcom
 /system/debug_ramdisk/hal612/fstab.qcom          /system/vendor/etc/fstab.qcom
 /system/debug_ramdisk/hal612/vendor_manifest.xml /system/vendor/etc/vintf/manifest.xml
-/system/debug_ramdisk/hal612/keymint.rc          /system/vendor/etc/init/android.hardware.keymaster@4.0-service-qti.rc
+/system/debug_ramdisk/hal612/pchm30_soft_keymint /system/system/bin/drmserver
+/system/debug_ramdisk/hal612/keymint.rc          /system/system/etc/init/drmserver.rc
+/system/debug_ramdisk/hal612/empty.rc            /system/vendor/etc/init/android.hardware.keymaster@4.0-service-qti.rc
 /system/debug_ramdisk/hal612/empty.rc            /system/vendor/etc/init/android.hardware.gatekeeper@1.0-service-qti.rc
 /system/debug_ramdisk/hal612/rmtfs.rc            /system/vendor/etc/init/vendor.qti.rmt_storage.rc
-/system/debug_ramdisk/hal612/adb_keys            /system/product/etc/security/adb_keys
 """.encode("utf-8")
 
 

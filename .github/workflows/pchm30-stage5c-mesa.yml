@@ -1,0 +1,170 @@
+name: PCHM30 Stage 5C Mesa Turnip (Adreno 610 DRM/MSM) Android NDK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - pchm30-gki-6.12-stage1
+    paths:
+      - 'userspace/pchm30_vk_probe/**'
+      - '.github/workflows/pchm30-stage5c-mesa.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-mesa-turnip:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            meson ninja-build python3-mako python3-yaml python3-packaging \
+            flex bison byacc glslang-tools patchelf pkg-config ccache cmake
+
+      - name: Clone Mesa stable release (25.0.x)
+        run: |
+          set -euo pipefail
+          TAG="$(git ls-remote --tags https://gitlab.freedesktop.org/mesa/mesa.git 'refs/tags/mesa-25.0.*' \
+            | awk '{print $2}' | sed 's|refs/tags/||' | grep -v '\^{}' | sort -V | tail -n 1)"
+          if [ -z "$TAG" ]; then
+            TAG="mesa-25.0.5"
+          fi
+          echo "Using Mesa tag: $TAG"
+          git clone --depth=1 --branch "$TAG" https://gitlab.freedesktop.org/mesa/mesa.git /tmp/mesa
+          echo "=== u_gralloc_fallback.c ==="
+          cat /tmp/mesa/src/util/u_gralloc/u_gralloc_fallback.c || true
+          echo "=== u_gralloc.c ==="
+          head -n 80 /tmp/mesa/src/util/u_gralloc/u_gralloc.c || true
+
+      - name: Build Mesa Turnip (ARM64 + ARM32, Freedreno MSM KMD) & vk_probe
+        run: |
+          set -euo pipefail
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            NDK="$(ls -d /usr/local/lib/android/sdk/ndk/* 2>/dev/null | sort -V | tail -n 1)"
+          fi
+          echo "Using NDK: $NDK"
+          TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          API=35
+          if [ ! -x "$TOOLCHAIN/aarch64-linux-android${API}-clang" ]; then
+            API="$(ls "$TOOLCHAIN"/aarch64-linux-android*-clang | sed 's/.*android\([0-9]*\)-clang/\1/' | sort -n | tail -n 1)"
+          fi
+          echo "Using Android API level: $API"
+
+          mkdir -p out/stage5c_mesa
+
+          # Build pchm30_vk_probe (ARM64)
+          "$TOOLCHAIN/aarch64-linux-android${API}-clang++" -std=c++20 -O2 -Wall -Wextra \
+            -static-libstdc++ userspace/pchm30_vk_probe/main.cpp -ldl \
+            -o out/stage5c_mesa/pchm30_vk_probe
+
+          # Helper to build Mesa Turnip for a given arch
+          build_arch() {
+            local ARCH="$1"
+            local TRIPLE="$2"
+            local CPU_FAMILY="$3"
+            local CPU="$4"
+            local CROSS="/tmp/android-${ARCH}.txt"
+            local BDIR="/tmp/mesa-build-${ARCH}"
+
+            cat > "$CROSS" <<EOF
+[binaries]
+c = ['${TOOLCHAIN}/${TRIPLE}${API}-clang']
+cpp = ['${TOOLCHAIN}/${TRIPLE}${API}-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+ar = '${TOOLCHAIN}/llvm-ar'
+strip = '${TOOLCHAIN}/llvm-strip'
+pkg-config = '/usr/bin/pkg-config'
+
+[built-in options]
+c_args = ['-Wno-error=incompatible-function-pointer-types', '-Wno-error=int-conversion']
+cpp_args = ['-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-static-libstdc++']
+c_link_args = ['-static-libstdc++']
+cpp_link_args = ['-static-libstdc++']
+
+[host_machine]
+system = 'android'
+cpu_family = '${CPU_FAMILY}'
+cpu = '${CPU}'
+endian = 'little'
+EOF
+
+            meson setup "$BDIR" /tmp/mesa \
+              --cross-file "$CROSS" \
+              --buildtype=release \
+              --force-fallback-for=libdrm \
+              -Dplatforms=android \
+              -Dplatform-sdk-version="${API}" \
+              -Dandroid-stub=true \
+              -Dandroid-libbacktrace=disabled \
+              -Dgallium-drivers= \
+              -Dvulkan-drivers=freedreno \
+              -Dfreedreno-kmds=msm \
+              -Dglx=disabled \
+              -Degl=disabled \
+              -Dgles1=disabled \
+              -Dgles2=disabled \
+              -Dopengl=false \
+              -Dshared-glapi=disabled \
+              -Dllvm=disabled \
+              -Dzstd=disabled \
+              -Dlibdrm:default_library=static \
+              -Dlibdrm:intel=disabled \
+              -Dlibdrm:radeon=disabled \
+              -Dlibdrm:amdgpu=disabled \
+              -Dlibdrm:nouveau=disabled \
+              -Dlibdrm:vmwgfx=disabled \
+              -Dlibdrm:freedreno=enabled \
+              -Dlibdrm:freedreno-kgsl=false \
+              -Dlibdrm:vc4=disabled \
+              -Dlibdrm:etnaviv=disabled \
+              -Dlibdrm:tegra=disabled \
+              -Dlibdrm:exynos=disabled \
+              -Dlibdrm:omap=disabled \
+              -Dlibdrm:cairo-tests=disabled \
+              -Dlibdrm:man-pages=disabled \
+              -Dlibdrm:valgrind=disabled \
+              -Dlibdrm:tests=false \
+              -Dlibdrm:install-test-programs=false
+
+            ninja -C "$BDIR" -j"$(nproc)" src/freedreno/vulkan/libvulkan_freedreno.so
+            cp "$BDIR/src/freedreno/vulkan/libvulkan_freedreno.so" "out/stage5c_mesa/vulkan.adreno.${ARCH}.so"
+            "${TOOLCHAIN}/llvm-strip" --strip-unneeded "out/stage5c_mesa/vulkan.adreno.${ARCH}.so"
+            patchelf --set-soname vulkan.adreno.so "out/stage5c_mesa/vulkan.adreno.${ARCH}.so"
+            echo "=== ${ARCH} ELF dynamic deps ==="
+            file "out/stage5c_mesa/vulkan.adreno.${ARCH}.so"
+            readelf -d "out/stage5c_mesa/vulkan.adreno.${ARCH}.so" | grep -E "NEEDED|SONAME" || true
+          }
+
+          build_arch arm64 aarch64-linux-android aarch64 armv8
+          build_arch arm32 armv7a-linux-androideabi arm armv7a
+
+          sha256sum out/stage5c_mesa/vulkan.adreno.arm64.so \
+                    out/stage5c_mesa/vulkan.adreno.arm32.so \
+                    out/stage5c_mesa/pchm30_vk_probe > out/stage5c_mesa/SHA256SUMS.txt
+          cat out/stage5c_mesa/SHA256SUMS.txt
+
+      - name: Publish rolling pre-release gki-6.12-stage5c-mesa
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="gki-6.12-stage5c-mesa"
+          ASSETS=(
+            out/stage5c_mesa/vulkan.adreno.arm64.so
+            out/stage5c_mesa/vulkan.adreno.arm32.so
+            out/stage5c_mesa/pchm30_vk_probe
+            out/stage5c_mesa/SHA256SUMS.txt
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --prerelease --title "PCHM30 Stage 5C Mesa Turnip (Adreno 610 DRM/MSM)" \
+              --notes "Open-source Mesa Turnip Vulkan driver (ARM64 + ARM32) built for mainline Linux 6.12 DRM/MSM on OPPO A11x (SM6125 / Adreno 610)."
+          fi

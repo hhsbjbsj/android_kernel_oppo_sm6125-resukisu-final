@@ -28,6 +28,11 @@
 #include <drm/drm_modes.h>
 #include <drm/drm_panel.h>
 
+/* Strong definition in touch-oppo-nt36525b-spi.c (same TDDI chip shares LCD reset GPIO90) */
+void __weak oppo_nt36525b_ts_notify_panel_on(void)
+{
+}
+
 struct oppo_nt36525b {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
@@ -302,6 +307,7 @@ static int oppo_nt36525b_enable(struct drm_panel *panel)
 	ctx->enabled = true;
 	oppo_nt36525b_log_status_locked(ctx, "enable");
 	mutex_unlock(&ctx->lock);
+	oppo_nt36525b_ts_notify_panel_on();
 	return 0;
 }
 

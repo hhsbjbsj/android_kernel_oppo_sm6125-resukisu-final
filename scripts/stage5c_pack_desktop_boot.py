@@ -362,11 +362,6 @@ cp /dev/hal612/board-2.bin    /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev
 echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
 chmod 0666 /dev/dri/card1 /dev/dri/renderD128 2>/dev/null
 chmod 0666 /sys/class/backlight/*/brightness 2>/dev/null
-# Load NT36525B SPI NoFlash touch firmware BEFORE pchm30_drm_hwc3 panel modeset
-# so nvt_eng_reset() never collides with an active DSI video stream!
-if [ -w /sys/bus/spi/devices/spi0.0/load_fw ]; then
-    echo 1 > /sys/bus/spi/devices/spi0.0/load_fw 2>/dev/kmsg
-fi
 exit 0
 """.encode("utf-8")
 
@@ -420,12 +415,36 @@ cp /dev/hal612/board-2.bin    /dev/fw612/ath10k/WCN3990/hw1.0/board-2.bin 2>/dev
 ln -sf /vendor/firmware_mnt/image/bdwlan.bin /dev/fw612/ath10k/WCN3990/hw1.0/board.bin 2>/dev/null
 echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
 
-# Trigger NT36525B SPI NoFlash touchscreen firmware download only if not already loaded early
-if [ -r /sys/bus/spi/devices/spi0.0/fw_info ] && ! grep -q 'ready=1' /sys/bus/spi/devices/spi0.0/fw_info 2>/dev/null; then
+# Wait for DSI panel modeset to finish (gpio90 reset wipes NoFlash TDDI SRAM), then load touch FW
+(
+    t=0
+    while [ "$t" -lt 30 ]; do
+        if grep -q 'enabled=1' /sys/bus/mipi-dsi/devices/5e94000.dsi.0/panel_diag 2>/dev/null; then
+            break
+        fi
+        sleep 1
+        t=$((t + 1))
+    done
+    sleep 1
     if [ -w /sys/bus/spi/devices/spi0.0/load_fw ]; then
-        echo 1 > /sys/bus/spi/devices/spi0.0/load_fw 2>/dev/null &
+        echo 1 > /sys/bus/spi/devices/spi0.0/load_fw 2>/dev/kmsg
     fi
-fi
+) &
+
+# Once Android finishes booting, keep brightness comfortable (1500/2047) & prevent quick dim-out
+(
+    while [ "$(getprop sys.boot_completed)" != "1" ]; do
+        sleep 2
+    done
+    sleep 2
+    settings put system screen_off_timeout 600000 2>/dev/null
+    settings put system screen_brightness_mode 0 2>/dev/null
+    settings put system screen_brightness 1500 2>/dev/null
+    echo 1500 > /sys/class/backlight/5e94000.dsi.0/brightness 2>/dev/null
+    if [ -w /sys/bus/spi/devices/spi0.0/load_fw ]; then
+        echo 1 > /sys/bus/spi/devices/spi0.0/load_fw 2>/dev/kmsg
+    fi
+) &
 
 # Start QCOM QRTR helper daemons BEFORE booting Modem MPSS (never stop running modem!)
 LD_LIBRARY_PATH=/vendor/lib64 /vendor/bin/pd-mapper </dev/null >/dev/pd-mapper.log 2>&1 &

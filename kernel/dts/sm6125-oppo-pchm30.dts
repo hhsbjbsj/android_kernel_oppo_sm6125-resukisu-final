@@ -395,6 +395,8 @@
 		interrupt-parent = <&tlmm>;
 		interrupts = <88 IRQ_TYPE_EDGE_FALLING>;
 		reset-gpios = <&tlmm 87 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&ts_int_active &ts_reset_active>;
 		firmware-name = "tp/19021/FW_NF_NT36525B_BOE.bin";
 	};
 };
@@ -417,6 +419,20 @@
 &tlmm {
 	/* OPPO PCHM30 (19021): TZ/XPU-protected QUP SE GPIOs (FP SPI 0..3, SE9 10..13, SE3 14..15, SE8 18..21, SE5 22..25, SE6 30..33; SE7 28..29 owned by Linux i2c7) */
 	gpio-reserved-ranges = <0 4>, <10 4>, <14 2>, <18 4>, <22 4>, <30 4>;
+
+	ts_int_active: ts-int-active-state {
+		pins = "gpio88";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-pull-up;
+	};
+
+	ts_reset_active: ts-reset-active-state {
+		pins = "gpio87";
+		function = "gpio";
+		drive-strength = <2>;
+		bias-disable;
+	};
 };
 
 &ufs_mem_hc {

@@ -21,6 +21,7 @@
 #include <linux/property.h>
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
+#include <linux/workqueue.h>
 
 #define NVT_MAX_TOUCHES			10
 #define NVT_PANEL_WIDTH			720
@@ -72,14 +73,29 @@ struct oppo_nt36525b_ts {
 	struct input_dev *input;
 	struct gpio_desc *reset_gpio;
 	struct mutex lock;
+	struct work_struct reload_work;
 	const char *fw_name;
 	u8 *tx_buf;
 	u8 *rx_buf;
+	u8 *cached_fw;
+	size_t cached_fw_len;
 	bool fw_ready;
 	bool irq_enabled;
 	u8 fw_ver;
 	u16 pid;
+	u32 irq_cnt;
+	u32 ok_cnt;
+	u32 csum_fail;
+	u32 esd_cnt;
+	u32 wdt_cnt;
+	u32 wdt_consec;
+	u32 touch_cnt;
+	u8 last_pt[16];
+	u8 last_pt65;
+	u8 last_calc;
 };
+
+static struct oppo_nt36525b_ts *g_nvt_ts;
 
 static inline u32 nvt_le32(const u8 *p)
 {
@@ -438,6 +454,12 @@ static int nvt_load_fw_sync(struct oppo_nt36525b_ts *ts, const struct firmware *
 	nvt_eng_reset(ts);
 	ret = nvt_download_firmware(ts, fw);
 	if (ret == 0) {
+		if (!ts->cached_fw && fw->data && fw->size > 0) {
+			ts->cached_fw = kmemdup(fw->data, fw->size, GFP_KERNEL);
+			if (ts->cached_fw)
+				ts->cached_fw_len = fw->size;
+		}
+		ts->wdt_consec = 0;
 		ts->fw_ready = true;
 		enable_irq(ts->spi->irq);
 		ts->irq_enabled = true;
@@ -445,6 +467,36 @@ static int nvt_load_fw_sync(struct oppo_nt36525b_ts *ts, const struct firmware *
 	mutex_unlock(&ts->lock);
 	return ret;
 }
+
+static void nvt_reload_work_fn(struct work_struct *work)
+{
+	struct oppo_nt36525b_ts *ts = container_of(work, struct oppo_nt36525b_ts, reload_work);
+	struct firmware fw_local;
+	const struct firmware *fw = NULL;
+	int ret;
+
+	if (ts->cached_fw && ts->cached_fw_len > 0) {
+		fw_local.data = ts->cached_fw;
+		fw_local.size = ts->cached_fw_len;
+		nvt_load_fw_sync(ts, &fw_local);
+		return;
+	}
+
+	ret = request_firmware(&fw, ts->fw_name, &ts->spi->dev);
+	if (ret == 0 && fw) {
+		nvt_load_fw_sync(ts, fw);
+		release_firmware(fw);
+	}
+}
+
+void oppo_nt36525b_ts_notify_panel_on(void)
+{
+	struct oppo_nt36525b_ts *ts = READ_ONCE(g_nvt_ts);
+
+	if (ts)
+		schedule_work(&ts->reload_work);
+}
+EXPORT_SYMBOL_GPL(oppo_nt36525b_ts_notify_panel_on);
 
 static void nvt_fw_cb(const struct firmware *fw, void *context)
 {
@@ -482,8 +534,13 @@ static ssize_t fw_info_show(struct device *dev, struct device_attribute *attr, c
 {
 	struct oppo_nt36525b_ts *ts = dev_get_drvdata(dev);
 
-	return sysfs_emit(buf, "ready=%d fw_ver=0x%02x pid=0x%04x fw=%s\n",
-			  ts->fw_ready ? 1 : 0, ts->fw_ver, ts->pid, ts->fw_name);
+	return sysfs_emit(buf,
+		"ready=%d fw_ver=0x%02x pid=0x%04x fw=%s cached=%zu\n"
+		"irq=%u ok=%u touch=%u csum_fail=%u esd=%u wdt=%u\n"
+		"last_pt=%*ph pt65=0x%02x calc=0x%02x\n",
+		ts->fw_ready ? 1 : 0, ts->fw_ver, ts->pid, ts->fw_name, ts->cached_fw_len,
+		ts->irq_cnt, ts->ok_cnt, ts->touch_cnt, ts->csum_fail, ts->esd_cnt, ts->wdt_cnt,
+		16, ts->last_pt, ts->last_pt65, ts->last_calc);
 }
 static DEVICE_ATTR_RO(fw_info);
 
@@ -494,15 +551,14 @@ static struct attribute *nvt_attrs[] = {
 };
 ATTRIBUTE_GROUPS(nvt);
 
-static bool nvt_point_checksum_ok(const u8 *buf, u8 len)
+static u8 nvt_point_checksum_calc(const u8 *buf, u8 len)
 {
 	u8 sum = 0;
 	u8 i;
 
 	for (i = 0; i < len - 1; i++)
 		sum += buf[i + 1];
-	sum = (~sum) + 1;
-	return sum == buf[len];
+	return (u8)((~sum) + 1);
 }
 
 static irqreturn_t nvt_irq_handler(int irq, void *dev_id)
@@ -510,6 +566,8 @@ static irqreturn_t nvt_irq_handler(int irq, void *dev_id)
 	struct oppo_nt36525b_ts *ts = dev_id;
 	u8 pt[NVT_POINT_DATA_LEN + 2];
 	bool active[NVT_MAX_TOUCHES] = {};
+	bool any_touch = false;
+	u8 calc;
 	int i, ret;
 
 	mutex_lock(&ts->lock);
@@ -518,6 +576,8 @@ static irqreturn_t nvt_irq_handler(int irq, void *dev_id)
 		return IRQ_HANDLED;
 	}
 
+	ts->irq_cnt++;
+	nvt_set_page(ts, NVT_EVENT_BUF_ADDR);
 	memset(pt, 0, sizeof(pt));
 	pt[0] = 0x00;
 	ret = nvt_spi_read(ts, pt, NVT_POINT_DATA_LEN + 1);
@@ -526,15 +586,40 @@ static irqreturn_t nvt_irq_handler(int irq, void *dev_id)
 	if (ret)
 		return IRQ_HANDLED;
 
-	/* Ignore ESD heartbeat (0x77) or WDT pattern (0xFD/0xFE) */
-	if ((pt[1] == 0x77 && pt[2] == 0x77 && pt[3] == 0x77) ||
-	    (pt[1] == 0xFD && pt[2] == 0xFD && pt[3] == 0xFD) ||
-	    (pt[1] == 0xFE && pt[2] == 0xFE && pt[3] == 0xFE))
-		return IRQ_HANDLED;
+	memcpy(ts->last_pt, pt + 1, sizeof(ts->last_pt));
+	ts->last_pt65 = pt[NVT_POINT_CHECKSUM_LEN];
+	calc = nvt_point_checksum_calc(pt, NVT_POINT_CHECKSUM_LEN);
+	ts->last_calc = calc;
 
-	if (!nvt_point_checksum_ok(pt, NVT_POINT_CHECKSUM_LEN))
+	/* Ignore ESD heartbeat (0x77) or recover WDT pattern (0xFD/0xFE) */
+	if (pt[1] == 0x77 && pt[2] == 0x77 && pt[3] == 0x77) {
+		ts->esd_cnt++;
+		ts->wdt_consec = 0;
 		return IRQ_HANDLED;
+	}
+	if ((pt[1] == 0xFD && pt[2] == 0xFD && pt[3] == 0xFD) ||
+	    (pt[1] == 0xFE && pt[2] == 0xFE && pt[3] == 0xFE)) {
+		ts->wdt_cnt++;
+		ts->wdt_consec++;
+		if (ts->wdt_consec >= 12) {
+			ts->wdt_consec = 0;
+			schedule_work(&ts->reload_work);
+		}
+		return IRQ_HANDLED;
+	}
+	ts->wdt_consec = 0;
 
+	if (calc != pt[NVT_POINT_CHECKSUM_LEN]) {
+		ts->csum_fail++;
+		if (ts->csum_fail <= 5) {
+			dev_warn(&ts->spi->dev,
+				 "NT36525B csum mismatch: pt65=0x%02x calc=0x%02x pt[1..12]=%12ph\n",
+				 pt[NVT_POINT_CHECKSUM_LEN], calc, pt + 1);
+		}
+		return IRQ_HANDLED;
+	}
+
+	ts->ok_cnt++;
 	for (i = 0; i < NVT_MAX_TOUCHES; i++) {
 		int pos = 1 + 6 * i;
 		u8 id = (pt[pos] >> 3);
@@ -550,12 +635,17 @@ static irqreturn_t nvt_irq_handler(int irq, void *dev_id)
 			u32 w = pt[pos + 4] ? pt[pos + 4] : 1;
 			u32 p = (i < 2) ? ((u32)pt[pos + 5] | ((u32)pt[i + 63] << 8)) : pt[pos + 5];
 
+			if (x >= NVT_PANEL_WIDTH)
+				x = NVT_PANEL_WIDTH - 1;
+			if (y >= NVT_PANEL_HEIGHT)
+				y = NVT_PANEL_HEIGHT - 1;
 			if (p == 0)
 				p = 1;
 			if (p > 1000)
 				p = 1000;
 
 			active[id] = true;
+			any_touch = true;
 			input_mt_slot(ts->input, id);
 			input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);
 			input_report_abs(ts->input, ABS_MT_POSITION_X, x);
@@ -564,6 +654,8 @@ static irqreturn_t nvt_irq_handler(int irq, void *dev_id)
 			input_report_abs(ts->input, ABS_MT_PRESSURE, p);
 		}
 	}
+	if (any_touch)
+		ts->touch_cnt++;
 
 	for (i = 0; i < NVT_MAX_TOUCHES; i++) {
 		if (!active[i]) {
@@ -594,7 +686,9 @@ static int oppo_nt36525b_spi_probe(struct spi_device *spi)
 
 	ts->spi = spi;
 	mutex_init(&ts->lock);
+	INIT_WORK(&ts->reload_work, nvt_reload_work_fn);
 	spi_set_drvdata(spi, ts);
+	WRITE_ONCE(g_nvt_ts, ts);
 
 	spi->mode = SPI_MODE_0;
 	spi->bits_per_word = 8;

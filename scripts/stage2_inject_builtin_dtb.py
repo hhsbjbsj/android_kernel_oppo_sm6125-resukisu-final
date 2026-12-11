@@ -319,6 +319,20 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             )
         print("[PASS] Staged sound/soc/codecs/aw87339-oppo-pa.c (built-in via CONFIG_SND_SOC_WCD937X_SDW=y)")
 
+    # 4c3b. Stage shmem-backed /dev/ashmem compat misc driver (fixes WebView 200% CPU EPERM/ENOENT spin)
+    ash_src = repo_root / "kernel/drivers/ashmem-pchm30-compat.c"
+    if ash_src.is_file():
+        misc_dir = kernel_dir / "drivers/misc"
+        shutil.copy2(ash_src, misc_dir / "ashmem-pchm30-compat.c")
+        mmk = misc_dir / "Makefile"
+        mmk_text = mmk.read_text(encoding="utf-8")
+        if "ashmem-pchm30-compat.o" not in mmk_text:
+            mmk.write_text(
+                mmk_text.rstrip() + "\nobj-y += ashmem-pchm30-compat.o\n",
+                encoding="utf-8",
+            )
+        print("[PASS] Staged drivers/misc/ashmem-pchm30-compat.c (built-in /dev/ashmem compat)")
+
     # 4c4. Allow PM8008 camera PMIC to probe regulators cleanly when no TLMM IRQ is wired (client->irq <= 0)
     pm8008_c = kernel_dir / "drivers/mfd/qcom-pm8008.c"
     if pm8008_c.is_file():

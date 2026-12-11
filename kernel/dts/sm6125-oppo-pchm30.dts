@@ -309,6 +309,10 @@
 	status = "okay";
 };
 
+&pm6125_rtc {
+	status = "okay";
+};
+
 &spmi_bus {
 	pmic@2 {
 		pmi632_battery: battery@4800 {

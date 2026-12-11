@@ -219,19 +219,16 @@ STAGE5C_RC = """\
 # Bind-mounted over /system/etc/init/drmserver.rc so it runs in full system init context!
 on early-init
     setprop sys.usb.controller 4e00000.dwc3
-    # Linux 6.12 removed /dev/ashmem -> enable native memfd_create() for SystemServer & apps
-    setprop sys.use_memfd true
     # Skip slow 7-minute first-boot verify dex2oat on pure-RAM tmpfs /data
     setprop pm.dexopt.first-boot assume-verified
     setprop pm.dexopt.boot-after-ota assume-verified
     setprop pm.dexopt.boot-after-mainline-update assume-verified
-    # Route SurfaceFlinger RenderEngine to Mesa Turnip Vulkan 1.3 (Adreno 610),
-    # and app HWUI / OpenGL ES to built-in Android 17 ANGLE (single-queue over Turnip Vulkan 1.3)
-    # Fix ColorOS 17 OplusBlur / VFXFilter (VRI-FlexibleTaskMenu 3-dots, wake/sleep curtain, charging animation)
-    # and Adreno 610 Turnip GMEM/draw-ordering diagonal-triangle glitches (ColorFade / SetupWizard):
-    # `nobin` still uses GMEM in Turnip; `sysmem` truly bypasses GMEM and `syncdraw` forces per-draw WFI barriers!
-    export TU_DEBUG sysmem,noubwc,flushall,nolrz,syncdraw
-    export FD_MESA_DEBUG nobin,noubwc,flushall
+    # Route SurfaceFlinger RenderEngine AND app HWUI directly to Mesa Turnip Vulkan 1.3 (Adreno 610)!
+    # Native Skia Vulkan (skiavk) bypasses slow ANGLE GLES->Vulkan translation for huge UI speedup & lower power.
+    # Adreno 610 Turnip GMEM mode (gmem,noubwc) uses fast on-chip tile memory instead of slow sysmem+syncdraw WFI stalls,
+    # eliminating severe lag and Adreno 610 sysmem diagonal-triangle corruption!
+    export TU_DEBUG gmem,noubwc
+    export FD_MESA_DEBUG noubwc
     setprop debug.stagefright.omx_default_rank 1000
     setprop debug.renderengine.backend skiavkthreaded
     setprop persist.graphics.egl angle
@@ -240,7 +237,9 @@ on early-init
     setprop debug.sf.disable_backpressure 0
     setprop debug.sf.latch_unsignaled 0
     setprop debug.sf.auto_latch_unsignaled 0
-    setprop debug.sf.disable_client_composition_cache 1
+    setprop debug.sf.disable_client_composition_cache 0
+    setprop persist.onetrace.enable 0
+    setprop persist.sys.oplus.trace.enable 0
     setprop ro.surface_flinger.use_color_management false
     setprop ro.surface_flinger.supports_background_blur 0
     setprop ro.oplus.vfx.instance.enable 0
@@ -281,6 +280,7 @@ on post-fs
     stop vendor.media.omx
     stop time_daemon
     stop vendor.time_daemon
+    stop midasd
     start pchm30_qcom_daemons
 
 on post-fs-data
@@ -306,6 +306,7 @@ on boot
     stop vendor.media.omx
     stop time_daemon
     stop vendor.time_daemon
+    stop midasd
     exec - root root -- /system/bin/sh /dev/hal612/fix_ram_data.sh
 
 on property:init.svc.vendor.qrtr-ns=running
@@ -347,6 +348,9 @@ on property:init.svc.time_daemon=running
 
 on property:init.svc.vendor.time_daemon=running
     stop vendor.time_daemon
+
+on property:init.svc.midasd=running
+    stop midasd
 
 on property:sys.usb.configfs=1
     setprop sys.usb.controller 4e00000.dwc3
@@ -582,6 +586,12 @@ chmod 0666 /dev/wlan 2>/dev/null
 echo on > /sys/devices/platform/soc/4ac0000.geniqup/4a88000.spi/power/control 2>/dev/null
 chmod 0666 /dev/dri/card1 /dev/dri/renderD128 2>/dev/null
 chmod 0666 /sys/class/backlight/*/brightness 2>/dev/null
+if [ -c /dev/ashmem ]; then
+    chmod 0666 /dev/ashmem 2>/dev/null
+    setprop sys.use_memfd false
+else
+    setprop sys.use_memfd true
+fi
 exit 0
 """.encode("utf-8")
 

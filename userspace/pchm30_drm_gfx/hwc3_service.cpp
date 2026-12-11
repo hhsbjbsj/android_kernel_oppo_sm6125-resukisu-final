@@ -58,6 +58,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -448,10 +449,11 @@ class DrmDisplay {
             }
         }
 
-        // True pipelined 60 FPS atomic KMS presentation:
-        // - On steady-state frames (!need_modeset_), use DRM_MODE_ATOMIC_NONBLOCK + IN_FENCE_FD
-        //   so SurfaceFlinger returns in <1ms and renders Frame N+1 while MDP5 scans out Frame N!
-        //   Pacing against prev_out_fence_ ensures we never hit -EBUSY if two frames arrive inside one VBlank.
+        // True zero-stall pipelined 60 FPS atomic KMS presentation:
+        // - On steady-state frames (!need_modeset_), submit DRM_MODE_ATOMIC_NONBLOCK + IN_FENCE_FD
+        //   directly without pre-blocking on prev_out_fence_. Only if the kernel returns -EBUSY
+        //   (previous flip still pending inside the same VBlank), wait briefly on prev_out_fence_
+        //   and RETRY NONBLOCK with IN_FENCE_FD intact so SurfaceFlinger stays at full 60 FPS!
         // - On modeset wake-up (need_modeset_), stay synchronous + wait acquire_fence + 3 VBlanks before BL ON.
         int in_fence = -1;
         uint32_t flags = 0;
@@ -469,12 +471,6 @@ class DrmDisplay {
             }
             flags |= DRM_MODE_ATOMIC_ALLOW_MODESET;
         } else {
-            if (prev_out_fence_ >= 0) {
-                struct pollfd pfd{prev_out_fence_, POLLIN, 0};
-                poll(&pfd, 1, 35);
-                close(prev_out_fence_);
-                prev_out_fence_ = -1;
-            }
             if (acquire_fence_fd >= 0 && prop_plane_in_fence_) {
                 in_fence = acquire_fence_fd;
                 acquire_fence_fd = -1;
@@ -487,44 +483,64 @@ class DrmDisplay {
             flags |= DRM_MODE_ATOMIC_NONBLOCK;
         }
 
-        drmModeAtomicReq* req = drmModeAtomicAlloc();
+        uint32_t src_w = std::min(buf.width, width_);
+        uint32_t src_h = std::min(buf.height, height_);
+
+        auto build_req = [&](int32_t* out_fence_ptr, int use_in_fence) -> drmModeAtomicReq* {
+            drmModeAtomicReq* r = drmModeAtomicAlloc();
+            if (!r) return nullptr;
+            if (need_modeset_) {
+                drmModeAtomicAddProperty(r, conn_id_, prop_conn_crtc_id_, crtc_id_);
+                drmModeAtomicAddProperty(r, crtc_id_, prop_crtc_active_, 1);
+                drmModeAtomicAddProperty(r, crtc_id_, prop_crtc_mode_id_, mode_blob_id_);
+            }
+            if (prop_crtc_out_fence_ && out_fence_ptr) {
+                drmModeAtomicAddProperty(r, crtc_id_, prop_crtc_out_fence_,
+                                         reinterpret_cast<uint64_t>(out_fence_ptr));
+            }
+            drmModeAtomicAddProperty(r, plane_id_, prop_plane_fb_id_, buf.fb_id);
+            drmModeAtomicAddProperty(r, plane_id_, prop_plane_crtc_id_, crtc_id_);
+            drmModeAtomicAddProperty(r, plane_id_, prop_plane_src_x_, 0);
+            drmModeAtomicAddProperty(r, plane_id_, prop_plane_src_y_, 0);
+            drmModeAtomicAddProperty(r, plane_id_, prop_plane_src_w_, static_cast<uint64_t>(src_w) << 16);
+            drmModeAtomicAddProperty(r, plane_id_, prop_plane_src_h_, static_cast<uint64_t>(src_h) << 16);
+            drmModeAtomicAddProperty(r, plane_id_, prop_plane_crtc_x_, 0);
+            drmModeAtomicAddProperty(r, plane_id_, prop_plane_crtc_y_, 0);
+            drmModeAtomicAddProperty(r, plane_id_, prop_plane_crtc_w_, width_);
+            drmModeAtomicAddProperty(r, plane_id_, prop_plane_crtc_h_, height_);
+            if (use_in_fence >= 0 && prop_plane_in_fence_) {
+                drmModeAtomicAddProperty(r, plane_id_, prop_plane_in_fence_,
+                                         static_cast<uint64_t>(use_in_fence));
+            }
+            return r;
+        };
+
+        int32_t out_fence = -1;
+        drmModeAtomicReq* req = build_req(&out_fence, in_fence);
         if (!req) {
             if (in_fence >= 0) close(in_fence);
             return false;
         }
 
-        if (need_modeset_) {
-            drmModeAtomicAddProperty(req, conn_id_, prop_conn_crtc_id_, crtc_id_);
-            drmModeAtomicAddProperty(req, crtc_id_, prop_crtc_active_, 1);
-            drmModeAtomicAddProperty(req, crtc_id_, prop_crtc_mode_id_, mode_blob_id_);
-        }
-
-        int32_t out_fence = -1;
-        if (prop_crtc_out_fence_) {
-            drmModeAtomicAddProperty(req, crtc_id_, prop_crtc_out_fence_,
-                                     reinterpret_cast<uint64_t>(&out_fence));
-        }
-
-        uint32_t src_w = std::min(buf.width, width_);
-        uint32_t src_h = std::min(buf.height, height_);
-        drmModeAtomicAddProperty(req, plane_id_, prop_plane_fb_id_, buf.fb_id);
-        drmModeAtomicAddProperty(req, plane_id_, prop_plane_crtc_id_, crtc_id_);
-        drmModeAtomicAddProperty(req, plane_id_, prop_plane_src_x_, 0);
-        drmModeAtomicAddProperty(req, plane_id_, prop_plane_src_y_, 0);
-        drmModeAtomicAddProperty(req, plane_id_, prop_plane_src_w_, static_cast<uint64_t>(src_w) << 16);
-        drmModeAtomicAddProperty(req, plane_id_, prop_plane_src_h_, static_cast<uint64_t>(src_h) << 16);
-        drmModeAtomicAddProperty(req, plane_id_, prop_plane_crtc_x_, 0);
-        drmModeAtomicAddProperty(req, plane_id_, prop_plane_crtc_y_, 0);
-        drmModeAtomicAddProperty(req, plane_id_, prop_plane_crtc_w_, width_);
-        drmModeAtomicAddProperty(req, plane_id_, prop_plane_crtc_h_, height_);
-        if (in_fence >= 0 && prop_plane_in_fence_) {
-            drmModeAtomicAddProperty(req, plane_id_, prop_plane_in_fence_, static_cast<uint64_t>(in_fence));
-        }
-
         int ret = drmModeAtomicCommit(drm_fd_, req, flags, nullptr);
-        if (ret != 0 && ((flags & DRM_MODE_ATOMIC_NONBLOCK) || in_fence >= 0)) {
-            // Safe synchronous fallback if kernel rejected NONBLOCK (-EBUSY) or IN_FENCE_FD (-EINVAL)
+        if (ret != 0 && errno == EBUSY && (flags & DRM_MODE_ATOMIC_NONBLOCK)) {
+            // Previous flip still pending in this VBlank: pace against prev_out_fence_ and retry NONBLOCK!
             drmModeAtomicFree(req);
+            if (prev_out_fence_ >= 0) {
+                struct pollfd pfd{prev_out_fence_, POLLIN, 0};
+                poll(&pfd, 1, 25);
+                close(prev_out_fence_);
+                prev_out_fence_ = -1;
+            }
+            out_fence = -1;
+            req = build_req(&out_fence, in_fence);
+            if (req) {
+                ret = drmModeAtomicCommit(drm_fd_, req, flags, nullptr);
+            }
+        }
+        if (ret != 0 && ((flags & DRM_MODE_ATOMIC_NONBLOCK) || in_fence >= 0)) {
+            // Last-resort synchronous fallback if kernel rejected NONBLOCK or IN_FENCE_FD
+            if (req) drmModeAtomicFree(req);
             if (in_fence >= 0) {
                 struct pollfd pfd{in_fence, POLLIN, 0};
                 poll(&pfd, 1, 200);
@@ -533,27 +549,8 @@ class DrmDisplay {
             }
             flags &= ~static_cast<uint32_t>(DRM_MODE_ATOMIC_NONBLOCK);
             out_fence = -1;
-            req = drmModeAtomicAlloc();
+            req = build_req(&out_fence, -1);
             if (req) {
-                if (need_modeset_) {
-                    drmModeAtomicAddProperty(req, conn_id_, prop_conn_crtc_id_, crtc_id_);
-                    drmModeAtomicAddProperty(req, crtc_id_, prop_crtc_active_, 1);
-                    drmModeAtomicAddProperty(req, crtc_id_, prop_crtc_mode_id_, mode_blob_id_);
-                }
-                if (prop_crtc_out_fence_) {
-                    drmModeAtomicAddProperty(req, crtc_id_, prop_crtc_out_fence_,
-                                             reinterpret_cast<uint64_t>(&out_fence));
-                }
-                drmModeAtomicAddProperty(req, plane_id_, prop_plane_fb_id_, buf.fb_id);
-                drmModeAtomicAddProperty(req, plane_id_, prop_plane_crtc_id_, crtc_id_);
-                drmModeAtomicAddProperty(req, plane_id_, prop_plane_src_x_, 0);
-                drmModeAtomicAddProperty(req, plane_id_, prop_plane_src_y_, 0);
-                drmModeAtomicAddProperty(req, plane_id_, prop_plane_src_w_, static_cast<uint64_t>(src_w) << 16);
-                drmModeAtomicAddProperty(req, plane_id_, prop_plane_src_h_, static_cast<uint64_t>(src_h) << 16);
-                drmModeAtomicAddProperty(req, plane_id_, prop_plane_crtc_x_, 0);
-                drmModeAtomicAddProperty(req, plane_id_, prop_plane_crtc_y_, 0);
-                drmModeAtomicAddProperty(req, plane_id_, prop_plane_crtc_w_, width_);
-                drmModeAtomicAddProperty(req, plane_id_, prop_plane_crtc_h_, height_);
                 ret = drmModeAtomicCommit(drm_fd_, req, flags, nullptr);
             }
         }
@@ -583,6 +580,10 @@ class DrmDisplay {
                   width_, height_, buf.fb_id, bl);
         }
         frame_count_++;
+        if (prev_out_fence_ >= 0) {
+            close(prev_out_fence_);
+            prev_out_fence_ = -1;
+        }
         if (out_fence >= 0) {
             prev_out_fence_ = fcntl(out_fence, F_DUPFD_CLOEXEC, 0);
         }
@@ -1114,7 +1115,8 @@ class Pchm30Composer : public BnComposer {
 }  // namespace
 
 int main() {
-    ALOGI("Starting PCHM30 Open-Source DRM Atomic KMS IComposer3 service...");
+    setpriority(PRIO_PROCESS, 0, -8);
+    ALOGI("Starting PCHM30 Open-Source DRM Atomic KMS IComposer3 service (v42 low-latency)...");
     auto disp = std::make_shared<DrmDisplay>();
     if (!disp->init()) {
         ALOGE("DrmDisplay::init() failed!");

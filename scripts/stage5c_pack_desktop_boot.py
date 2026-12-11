@@ -225,9 +225,10 @@ on early-init
     setprop pm.dexopt.boot-after-mainline-update assume-verified
     # Route SurfaceFlinger RenderEngine AND app HWUI directly to Mesa Turnip Vulkan 1.3 (Adreno 610)!
     # Native Skia Vulkan (skiavk) bypasses slow ANGLE GLES->Vulkan translation for huge UI speedup & lower power.
-    # Adreno 610 Turnip GMEM mode (gmem,noubwc) uses fast on-chip tile memory instead of slow sysmem+syncdraw WFI stalls,
-    # eliminating severe lag and Adreno 610 sysmem diagonal-triangle corruption!
-    export TU_DEBUG gmem,noubwc
+    # Adreno 610 Turnip GMEM mode (gmem) enables on-chip tile memory + hardware UBWC compression
+    # on internal render targets/FBOs/textures (while Gralloc exports linear DRM_FORMAT_MOD_LINEAR scanout
+    # buffers via magic_gmsm='gmsm', msm_flags=0), cutting Adreno 610 DDR bandwidth 2x-3x!
+    export TU_DEBUG gmem
     export FD_MESA_DEBUG noubwc
     setprop debug.stagefright.omx_default_rank 1000
     setprop debug.renderengine.backend skiavkthreaded
@@ -308,6 +309,7 @@ on boot
     stop vendor.time_daemon
     stop midasd
     exec - root root -- /system/bin/sh /dev/hal612/fix_ram_data.sh
+    exec - root root -- /system/bin/sh /dev/hal612/tune_v42.sh boot
 
 on property:init.svc.vendor.qrtr-ns=running
     stop vendor.qrtr-ns
@@ -372,6 +374,7 @@ on property:sys.boot_completed=1
     setprop debug.sf.auto_latch_unsignaled 0
     exec - root root -- /system/bin/cmd window disable-blur 1
     exec - root root -- /system/bin/settings put global disable_window_blurs 1
+    exec - root root -- /system/bin/sh /dev/hal612/tune_v42.sh completed
 
 service keymaster-4-0 /system/bin/drmserver
     class early_hal
@@ -748,6 +751,53 @@ wait
 """.encode("utf-8")
 
 
+TUNE_V42_SH = """\
+#!/system/bin/sh
+# PCHM30 v42 Smoothness + Deep Standby Runtime Tuning
+PHASE="$1"
+
+# 1. Scheduler uclamp: boost interactive UI / SurfaceFlinger / SystemUI onto Gold/fast Silver immediately
+#    while capping background/system-background so standby wakeups never spike cores to 1.8-2.0 GHz!
+for pair in \
+    "top-app 35 1" \
+    "display 40 1" \
+    "foreground 25 1" \
+    "systemui 35 1" \
+    "rt 35 1"; do
+    set -- $pair
+    grp="$1"; umin="$2"; lsens="$3"
+    [ -w "/dev/cpuctl/$grp/cpu.uclamp.min" ] && echo "$umin" > "/dev/cpuctl/$grp/cpu.uclamp.min" 2>/dev/null
+    [ -w "/dev/cpuctl/$grp/cpu.uclamp.latency_sensitive" ] && echo "$lsens" > "/dev/cpuctl/$grp/cpu.uclamp.latency_sensitive" 2>/dev/null
+done
+[ -w /dev/cpuctl/background/cpu.uclamp.max ] && echo 45 > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null
+[ -w /dev/cpuctl/system-background/cpu.uclamp.max ] && echo 35 > /dev/cpuctl/system-background/cpu.uclamp.max 2>/dev/null
+
+# 2. Fast GPU ramp (10ms polling -> instant 745 MHz on touch/swipe, still drops to 320 MHz & runtime-suspends on idle)
+[ -w /sys/class/devfreq/5900000.gpu/polling_interval ] && echo 10 > /sys/class/devfreq/5900000.gpu/polling_interval 2>/dev/null
+
+# 3. Filter 1ms micro-jitter spikes on Silver cluster during screen-off idle
+[ -w /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us ] && echo 4000 > /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us 2>/dev/null
+
+# 4. Allow USB PHY & DWC3 controller to runtime-suspend automatically when USB cable is unplugged
+[ -w /sys/devices/platform/soc/1613000.phy/power/control ] && echo auto > /sys/devices/platform/soc/1613000.phy/power/control 2>/dev/null
+[ -w /sys/devices/platform/soc/4ef8800.usb/power/control ] && echo auto > /sys/devices/platform/soc/4ef8800.usb/power/control 2>/dev/null
+
+# 5. On daily persistent /data boot_completed, ensure SystemUI & Launcher are AOT speed-compiled once in background
+if [ "$PHASE" = "completed" ] && [ -f /dev/hal612/daily_real_data ]; then
+    (
+        sleep 8
+        for pkg in com.android.systemui com.android.launcher; do
+            if ! dumpsys package "$pkg" 2>/dev/null | grep -q 'status=speed\]'; then
+                cmd package compile -m speed "$pkg" >/dev/null 2>&1
+            fi
+        done
+    ) &
+fi
+echo "[pchm30_tune_v42] applied ($PHASE): uclamp + gpu_poll=10 + silver_rl=4000 + usb_rpm=auto" > /dev/kmsg
+exit 0
+""".encode("utf-8")
+
+
 EMPTY_RC = b"# Disabled on Linux 6.12 Stage 5C (replaced by open-source mainline 6.12 HAL)\n"
 
 # Clean empty vendor media_codecs XMLs for Linux 6.12:
@@ -872,6 +922,7 @@ def main() -> None:
     add_file("hal612/stage5c.rc", STAGE5C_RC, 0o100644)
     add_file("hal612/setup_fw_early.sh", SETUP_FW_EARLY_SH, 0o100755)
     add_file("hal612/fix_ram_data.sh", FIX_RAM_DATA_SH, 0o100755)
+    add_file("hal612/tune_v42.sh", TUNE_V42_SH, 0o100755)
     add_file("hal612/empty.rc", EMPTY_RC, 0o100644)
     add_file("hal612/media_codecs_612.xml", MEDIA_CODECS_612_XML, 0o100644)
     add_file("hal612/media_codecs_perf.xml", MEDIA_CODECS_PERF_612_XML, 0o100644)

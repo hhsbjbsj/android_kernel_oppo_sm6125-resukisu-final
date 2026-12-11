@@ -37,6 +37,11 @@ void __weak oppo_nt36525b_ts_notify_panel_off(void)
 {
 }
 
+/* Strong definition in drivers/clk/qcom/clk-smd-rpm.c (screen-off BIMC/SNOC/CNOC/MMRT/MMNRT/QUP scaling) */
+void __weak pchm30_rpm_bus_set_screen_on(bool on)
+{
+}
+
 struct oppo_nt36525b {
 	struct drm_panel panel;
 	struct mipi_dsi_device *dsi;
@@ -258,6 +263,9 @@ static int oppo_nt36525b_prepare(struct drm_panel *panel)
 	struct oppo_nt36525b *ctx = to_oppo_nt36525b(panel);
 	int ret;
 
+	/* Raise SM6125 BIMC/SNOC/CNOC/MMRT/MMNRT/QUP clocks back to turbo BEFORE DSI/MDP5 scanout starts */
+	pchm30_rpm_bus_set_screen_on(true);
+
 	mutex_lock(&ctx->lock);
 	if (ctx->prepared) {
 		mutex_unlock(&ctx->lock);
@@ -379,6 +387,9 @@ static int oppo_nt36525b_unprepare(struct drm_panel *panel)
 	ctx->enabled = false;
 	ctx->prepared = false;
 	mutex_unlock(&ctx->lock);
+
+	/* Drop SM6125 MMRT/MMNRT to 0 and BIMC/SNOC/CNOC/QUP to low-power standby floor after panel is off */
+	pchm30_rpm_bus_set_screen_on(false);
 	return 0;
 }
 

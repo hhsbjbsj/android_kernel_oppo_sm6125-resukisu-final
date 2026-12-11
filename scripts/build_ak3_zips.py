@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build Recovery-flashable AnyKernel3 ZIP (PCHM30 Linux 6.12.121 + KernelSU LKM v38-daily)
+"""Build Recovery-flashable AnyKernel3 ZIP (PCHM30 Linux 6.12.121 + KernelSU LKM v40-daily)
 and companion 1-click Stock 4.14 Boot Restore ZIP.
 """
 from __future__ import annotations
@@ -11,20 +11,20 @@ from pathlib import Path
 
 REPO = Path(r"D:\pchm30-gki-6.12")
 AK3_SRC = REPO / "out/AnyKernel3"
-KERNEL_GZ_DTB = REPO / "out/stage2_ci_v37/Image.gz-stockdtb"
-RAMDISK_DAILY = REPO / "out/ak3_staging/ramdisk-v38-daily.cpio.gz"
+KERNEL_GZ_DTB = REPO / "out/stage2_ci_v40/Image.gz-stockdtb"
+RAMDISK_DAILY = REPO / "out/ak3_staging/ramdisk-v40-daily.cpio.gz"
 STOCK_BOOT = REPO / "backups/stock-run152-boot.img"
 
-OUT_AK3_ZIP = REPO / "out/PCHM30-GKI-6.12.121-KernelSU-LKM-v38-daily-AK3.zip"
+OUT_AK3_ZIP = REPO / "out/PCHM30-GKI-6.12.121-KernelSU-LKM-v40-daily-AK3.zip"
 OUT_RESTORE_ZIP = REPO / "out/PCHM30-Restore-Stock-4.14-Boot.zip"
 
 ANYKERNEL_SH = """\
 ### AnyKernel3 Ramdisk Mod Script
-## OPPO A11x (PCHM30 / 19021 / SM6125) - Mainline Linux 6.12.121 GKI + KernelSU LKM (v38-daily)
+## OPPO A11x (PCHM30 / 19021 / SM6125) - Mainline Linux 6.12.121 GKI + KernelSU LKM (v40-daily)
 
 ### AnyKernel setup
 properties() { '
-kernel.string=PCHM30 Mainline Linux 6.12.121 GKI + KernelSU LKM (v38-daily)
+kernel.string=PCHM30 Mainline Linux 6.12.121 GKI + KernelSU LKM (v40-daily)
 do.devicecheck=0
 do.modules=0
 do.systemless=0
@@ -59,12 +59,13 @@ split_boot;
 ui_print " - Patching cmdline for Linux 6.12.121 + KernelSU LKM...";
 patch_cmdline "skip_initramfs" "";
 patch_cmdline "androidboot.selinux=" "androidboot.selinux=permissive";
+patch_cmdline "audit=" "audit=0";
 patch_cmdline "printk.devkmsg=" "printk.devkmsg=on";
 patch_cmdline "pchm30_stage2_watchdog.auto_reboot_sec=" "pchm30_stage2_watchdog.auto_reboot_sec=0";
 
 ui_print " - Installing Linux 6.12.121 Image.gz-dtb + 6.12 daily ramdisk (ksuinit + kernelsu.ko + HAL612)...";
 flash_boot;
-ui_print " - Done! Linux 6.12.121 + KernelSU LKM (v38-daily) installed.";
+ui_print " - Done! Linux 6.12.121 + KernelSU LKM (v40-daily) installed.";
 """
 
 RESTORE_UPDATER_SCRIPT = "#Dummy file; update-binary is a shell script.\n"

@@ -809,37 +809,73 @@
 	dr_mode = "peripheral";
 };
 
-/* Stage 3A: Kryo 260 CPUFreq-HW (OSM 0xf521000/0xf523000), QRNG, and Adreno 610 GPU */
+/* Stage 3A: Kryo 260 CPUFreq-HW (OSM 0xf521000/0xf523000), PSCI CPUidle, QRNG, and Adreno 610 GPU */
+/ {
+	cpus {
+		idle-states {
+			entry-method = "psci";
+
+			LITTLE_CPU_SLEEP_0: cpu-sleep-0-0 {
+				compatible = "arm,idle-state";
+				idle-state-name = "silver-rail-power-collapse";
+				arm,psci-suspend-param = <0x40000003>;
+				entry-latency-us = <290>;
+				exit-latency-us = <376>;
+				min-residency-us = <1182>;
+				local-timer-stop;
+			};
+
+			BIG_CPU_SLEEP_0: cpu-sleep-1-0 {
+				compatible = "arm,idle-state";
+				idle-state-name = "gold-rail-power-collapse";
+				arm,psci-suspend-param = <0x40000003>;
+				entry-latency-us = <297>;
+				exit-latency-us = <324>;
+				min-residency-us = <1110>;
+				local-timer-stop;
+			};
+		};
+	};
+};
+
 &CPU0 {
 	qcom,freq-domain = <&cpufreq_hw 0>;
+	cpu-idle-states = <&LITTLE_CPU_SLEEP_0>;
 };
 
 &CPU1 {
 	qcom,freq-domain = <&cpufreq_hw 0>;
+	cpu-idle-states = <&LITTLE_CPU_SLEEP_0>;
 };
 
 &CPU2 {
 	qcom,freq-domain = <&cpufreq_hw 0>;
+	cpu-idle-states = <&LITTLE_CPU_SLEEP_0>;
 };
 
 &CPU3 {
 	qcom,freq-domain = <&cpufreq_hw 0>;
+	cpu-idle-states = <&LITTLE_CPU_SLEEP_0>;
 };
 
 &CPU4 {
 	qcom,freq-domain = <&cpufreq_hw 1>;
+	cpu-idle-states = <&BIG_CPU_SLEEP_0>;
 };
 
 &CPU5 {
 	qcom,freq-domain = <&cpufreq_hw 1>;
+	cpu-idle-states = <&BIG_CPU_SLEEP_0>;
 };
 
 &CPU6 {
 	qcom,freq-domain = <&cpufreq_hw 1>;
+	cpu-idle-states = <&BIG_CPU_SLEEP_0>;
 };
 
 &CPU7 {
 	qcom,freq-domain = <&cpufreq_hw 1>;
+	cpu-idle-states = <&BIG_CPU_SLEEP_0>;
 };
 
 / {

@@ -81,6 +81,7 @@ def patch_vendor_manifest(xml_text: str) -> bytes:
             or "vendor.qti.hardware.bluetooth_audio" in block
             or "vendor.qti.hardware.bluetooth_sar" in block
             or "android.hardware.bluetooth.audio" in block
+            or "android.hardware.media.omx" in block
         ):
             return ""
         return block
@@ -227,9 +228,11 @@ on early-init
     # Route SurfaceFlinger RenderEngine to Mesa Turnip Vulkan 1.3 (Adreno 610),
     # and app HWUI / OpenGL ES to built-in Android 17 ANGLE (single-queue over Turnip Vulkan 1.3)
     # Fix ColorOS 17 OplusBlur / VFXFilter (VRI-FlexibleTaskMenu 3-dots, wake/sleep curtain, charging animation)
-    # and Adreno 610 Turnip GMEM/cache-coherency diagonal-triangle glitches (ColorFade / SetupWizard):
-    # force sysmem + full flush (nobin,noubwc,flushall,nolrz) and disable proprietary Oplus blur/VFX passes.
-    export TU_DEBUG nobin,noubwc,flushall,nolrz
+    # and Adreno 610 Turnip GMEM/draw-ordering diagonal-triangle glitches (ColorFade / SetupWizard):
+    # `nobin` still uses GMEM in Turnip; `sysmem` truly bypasses GMEM and `syncdraw` forces per-draw WFI barriers!
+    export TU_DEBUG sysmem,noubwc,flushall,nolrz,syncdraw
+    export FD_MESA_DEBUG nobin,noubwc,flushall
+    setprop debug.stagefright.omx_default_rank 1000
     setprop debug.renderengine.backend skiavkthreaded
     setprop persist.graphics.egl angle
     setprop debug.hwui.renderer skiagl
@@ -275,6 +278,9 @@ on post-fs
     stop vendor.dspservice
     stop vendor.sensors.qti
     stop vendor.msm_irqbalance
+    stop vendor.media.omx
+    stop time_daemon
+    stop vendor.time_daemon
     start pchm30_qcom_daemons
 
 on post-fs-data
@@ -297,6 +303,9 @@ on boot
     stop vendor.cdsprpcd
     stop vendor.dspservice
     stop vendor.sensors.qti
+    stop vendor.media.omx
+    stop time_daemon
+    stop vendor.time_daemon
     exec - root root -- /system/bin/sh /dev/hal612/fix_ram_data.sh
 
 on property:init.svc.vendor.qrtr-ns=running
@@ -329,6 +338,15 @@ on property:init.svc.vendor.sensors.qti=running
 
 on property:init.svc.vendor.msm_irqbalance=running
     stop vendor.msm_irqbalance
+
+on property:init.svc.vendor.media.omx=running
+    stop vendor.media.omx
+
+on property:init.svc.time_daemon=running
+    stop time_daemon
+
+on property:init.svc.vendor.time_daemon=running
+    stop vendor.time_daemon
 
 on property:sys.usb.configfs=1
     setprop sys.usb.controller 4e00000.dwc3
@@ -552,8 +570,9 @@ elif [ -f /odm/firmware/tp/19021/FW_NF_NT36525B_BOE.bin ]; then
 fi
 cp /dev/hal612/firmware-5.bin /dev/fw612/ath10k/WCN3990/hw1.0/firmware-5.bin 2>/dev/null
 echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
-# CRITICAL: Prevent Android system_suspend from entering broken SM6125 mem deep-sleep on screen-off!
-# (Display still turns OFF/ON cleanly via DRM atomic modeset, zero power-button reboot!)
+# CRITICAL: Prevent Android system_suspend from entering broken SM6125 suspend (power-button wake hang/reboot).
+# Power savings on screen-off now come from real PSCI CPUidle Power Collapse on all 8 cores,
+# DRM atomic display+backlight OFF, Adreno GPU autosuspend, and audit=0 (zero SELinux spam)!
 echo pchm30_no_deep_sleep > /sys/power/wake_lock 2>/dev/null
 # CRITICAL: Provide /dev/wlan node expected by vendor android.hardware.wifi@1.0-service
 touch /dev/wlan 2>/dev/null
@@ -721,6 +740,21 @@ wait
 
 EMPTY_RC = b"# Disabled on Linux 6.12 Stage 5C (replaced by open-source mainline 6.12 HAL)\n"
 
+# Clean empty vendor media_codecs XMLs for Linux 6.12:
+# Removes legacy 4.14 OMX.qcom.video.* entries (which fail opening /dev/video32 on 6.12)
+# so Android 17 routes all H.264/HEVC/VP8/VP9/AV1(dav1d)/AAC/Opus playback cleanly to
+# /apex/com.android.media.swcodec/etc/media_codecs.xml (multi-threaded ARM64 NEON c2.android.*)!
+MEDIA_CODECS_612_XML = """\
+<?xml version="1.0" encoding="utf-8"?>
+<MediaCodecs>
+    <Settings>
+        <Setting name="max-video-encoder-input-buffers" value="11" />
+    </Settings>
+</MediaCodecs>
+""".encode("utf-8")
+
+MEDIA_CODECS_PERF_612_XML = b'<?xml version="1.0" encoding="utf-8"?>\n<MediaCodecs>\n</MediaCodecs>\n'
+
 
 BIND_MOUNTS_TXT = """\
 # Applied by pchm30_first_stage_init BEFORE /system/bin/init selinux_setup starts
@@ -744,6 +778,10 @@ BIND_MOUNTS_TXT = """\
 /dev/hal612/empty.rc                /system/vendor/etc/init/dataqti.rc
 /dev/hal612/empty.rc                /system/vendor/etc/init/init.time_daemon.rc
 /dev/hal612/empty.rc                /system/vendor/etc/init/vendor.qti.hardware.charger_monitor@1.0-service.rc
+/dev/hal612/empty.rc                /system/vendor/etc/init/android.hardware.media.omx@1.0-service.rc
+/dev/hal612/media_codecs_612.xml    /system/vendor/etc/media_codecs.xml
+/dev/hal612/media_codecs_612.xml    /system/vendor/etc/media_codecs_vendor.xml
+/dev/hal612/media_codecs_perf.xml   /system/vendor/etc/media_codecs_performance.xml
 /dev/hal612/empty.rc                /system/system_ext/etc/init/oplusHmbirdBpfManager.rc
 /dev/hal612/empty.rc                /system/system_ext/etc/init/pchm30-fingerprint-bridge.rc
 /dev/hal612/empty.rc                /system/odm/etc/init/vendor.oplus.hardware.biometrics.fingerprint@2.1-service.rc
@@ -772,7 +810,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument(
         "--extra-cmdline",
-        default="androidboot.selinux=permissive printk.devkmsg=on pchm30_stage2_watchdog.auto_reboot_sec=0",
+        default="androidboot.selinux=permissive audit=0 printk.devkmsg=on pchm30_stage2_watchdog.auto_reboot_sec=0",
     )
     args = ap.parse_args()
 
@@ -825,6 +863,8 @@ def main() -> None:
     add_file("hal612/setup_fw_early.sh", SETUP_FW_EARLY_SH, 0o100755)
     add_file("hal612/fix_ram_data.sh", FIX_RAM_DATA_SH, 0o100755)
     add_file("hal612/empty.rc", EMPTY_RC, 0o100644)
+    add_file("hal612/media_codecs_612.xml", MEDIA_CODECS_612_XML, 0o100644)
+    add_file("hal612/media_codecs_perf.xml", MEDIA_CODECS_PERF_612_XML, 0o100644)
     add_file("hal612/start_qcom_daemons.sh", START_QCOM_DAEMONS_SH, 0o100755)
     add_file("hal612/bind_mounts.txt", BIND_MOUNTS_TXT, 0o100644)
     add_file("hal612/adb_keys", args.adbkey_pub.read_bytes(), 0o100644)

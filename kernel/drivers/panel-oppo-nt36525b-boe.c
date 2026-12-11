@@ -157,8 +157,10 @@ static int oppo_nt36525b_on_lp(struct oppo_nt36525b *ctx)
 	nt36525b_write_seq(ctx, 0x55, 0x01);
 	nt36525b_write_seq(ctx, 0x35, 0x00);
 
-	/* Set initial non-zero brightness before sleep-out while page is unlocked */
-	nt36525b_write_seq(ctx, 0x51, 0x06, 0x40);
+	/* Keep backlight OFF (0) during prepare() so uninitialized GRAM never flashes on wake;
+	 * HWC3 sets target brightness via sysfs strictly AFTER atomic modeset + 3 clean VBlanks.
+	 */
+	nt36525b_write_seq(ctx, 0x51, 0x00, 0x00);
 
 	ret = mipi_dsi_dcs_exit_sleep_mode(dsi);
 	if (ret < 0) {
@@ -301,12 +303,17 @@ static int oppo_nt36525b_enable(struct drm_panel *panel)
 		return 0;
 	}
 
-	/* Stock DT: qcom,mdss-dsi-post-on-command-state = "dsi_hs_mode" */
-	bl_val = ctx->last_brightness ? ctx->last_brightness : 0x640;
-	ret = oppo_nt36525b_send_brightness_locked(ctx, bl_val, false);
-	if (ret < 0)
-		dev_err(&ctx->dsi->dev, "HS post-panel-on brightness (0x%03x) failed: %d\n",
-			bl_val, ret);
+	/* Stock DT: qcom,mdss-dsi-post-on-command-state = "dsi_hs_mode"
+	 * Honor ctx->last_brightness (including 0 when waking from sleep!) so HWC3's
+	 * 3-VBlank post-modeset settle window stays dark until the first clean frame latches.
+	 */
+	bl_val = ctx->last_brightness;
+	if (bl_val > 0) {
+		ret = oppo_nt36525b_send_brightness_locked(ctx, bl_val, false);
+		if (ret < 0)
+			dev_err(&ctx->dsi->dev, "HS post-panel-on brightness (0x%03x) failed: %d\n",
+				bl_val, ret);
+	}
 
 	ctx->enabled = true;
 	oppo_nt36525b_log_status_locked(ctx, "enable");

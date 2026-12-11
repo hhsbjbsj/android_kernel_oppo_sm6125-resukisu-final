@@ -8,14 +8,22 @@
  *   - 0x1006 : SMB5 BATTERY_CHARGER_STATUS_1 (charging / full / discharging)
  *   - 0x1206 : SMB5 BATIF_INT_RT_STS (battery presence)
  *   - 0x1306 : SMB5 USBIN_INT_RT_STS (USB cable online)
+ *   - 0x4862 : QGauge S7_PON_OCV_V_DATA (16-bit LE, 194.637 uV/LSB -> boot OCV)
  *   - 0x4880 : QGauge LAST_ADC_V_DATA (16-bit LE, 194.637 uV/LSB -> VBAT)
  *   - 0x4882 : QGauge LAST_ADC_I_DATA (16-bit LE signed, 152.588 uA/LSB -> IBAT)
+ *
+ * v2 (v39): Calibrated 4.40V/4.45V 5000mAh HV Li-Ion OCV curve + dynamic
+ * Ibat*R_int IR-drop compensation + 5s Coulomb-counter integration + strict
+ * monotonic rate-limiting so plugging/unplugging a 2A charger never causes
+ * wild SOC jumps (20% -> 70% -> 0%).
  */
 
 #include <linux/delay.h>
 #include <linux/jiffies.h>
+#include <linux/ktime.h>
 #include <linux/math64.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
@@ -35,14 +43,16 @@
 #define PMI632_USBIN_RT_STS_REG		0x1306
 #define PMI632_USBIN_PLUGIN_BIT		BIT(0)
 
+#define PMI632_QG_S7_PON_OCV_REG	0x4862
 #define PMI632_QG_LAST_ADC_V_REG	0x4880
 #define PMI632_QG_LAST_ADC_I_REG	0x4882
 
 #define PMI632_QG_V_UV_PER_LSB		194637ULL /* uV * 1000 */
 #define PMI632_QG_I_UA_PER_LSB		152588LL  /* uA * 1000 */
 
-#define PMI632_POLL_INTERVAL_MS		10000
-#define PMI632_BATT_DESIGN_UAH		5000000
+#define PMI632_POLL_INTERVAL_MS		5000
+#define PMI632_BATT_DESIGN_UAH		4900000LL /* OPPO A11x 5000mAh typical / 4900mAh rated */
+#define PMI632_R_INT_MOHM		160LL     /* Effective cell + connector + trace ESR (~160 mOhm) */
 
 struct pmi632_batt {
 	struct device *dev;
@@ -50,82 +60,103 @@ struct pmi632_batt {
 	struct power_supply *batt_psy;
 	struct power_supply *usb_psy;
 	struct delayed_work poll_work;
-	int last_soc;
+	struct mutex lock;
+
+	/* Filtered / coulomb-integrated state */
+	s64 soc_milli;		/* 0 .. 100000 (0.000% .. 100.000%) */
+	int reported_soc;	/* 1 .. 100 */
+	int last_vbat_uv;
+	int last_ibat_ua;	/* Linux convention: <0 charging, >0 discharging */
+	int last_ocv_uv;
 	int last_status;
 	int last_usb_online;
+	ktime_t last_sample_time;
+	ktime_t last_soc_step_time;
+	int ocv_ema_uv;
 };
 
 struct ocv_soc_pt {
 	int uv;
-	int soc;
+	int soc_milli; /* 0 .. 100000 */
 };
 
-/* Calibrated for OPPO A11x 5000mAh Li-Ion SDI cell (3.40V .. 4.35V) */
+/*
+ * Calibrated for OPPO A11x 4.40V/4.45V 5000mAh HV Li-Ion cell (ATL/SDI 4.45V).
+ * Matches stock 4.14 bms/battery behavior (e.g., 4.28V ~ 94%, 4.37V ~ 100%, 3.40V ~ 0%).
+ */
 static const struct ocv_soc_pt pmi632_ocv_table[] = {
-	{ 3400000,   0 },
-	{ 3620000,   5 },
-	{ 3680000,  10 },
-	{ 3730000,  20 },
-	{ 3770000,  30 },
-	{ 3800000,  40 },
-	{ 3840000,  50 },
-	{ 3890000,  60 },
-	{ 3960000,  70 },
-	{ 4040000,  80 },
-	{ 4130000,  90 },
-	{ 4260000, 100 },
+	{ 3400000,      0 },
+	{ 3580000,   3000 },
+	{ 3660000,   8000 },
+	{ 3710000,  15000 },
+	{ 3745000,  25000 },
+	{ 3780000,  35000 },
+	{ 3815000,  45000 },
+	{ 3855000,  55000 },
+	{ 3905000,  65000 },
+	{ 3975000,  75000 },
+	{ 4065000,  83000 },
+	{ 4165000,  90000 },
+	{ 4270000,  95000 },
+	{ 4360000, 100000 },
 };
 
-static int pmi632_uv_to_soc(int uv)
+static s64 pmi632_uv_to_soc_milli(int uv)
 {
 	size_t i, n = ARRAY_SIZE(pmi632_ocv_table);
 
 	if (uv <= pmi632_ocv_table[0].uv)
-		return 1; /* Avoid false 0% shutdown if reading is slightly low */
+		return 1000;
 	if (uv >= pmi632_ocv_table[n - 1].uv)
-		return 100;
+		return 100000;
 
 	for (i = 1; i < n; i++) {
 		if (uv <= pmi632_ocv_table[i].uv) {
 			int uv0 = pmi632_ocv_table[i - 1].uv;
 			int uv1 = pmi632_ocv_table[i].uv;
-			int s0 = pmi632_ocv_table[i - 1].soc;
-			int s1 = pmi632_ocv_table[i].soc;
+			s64 s0 = pmi632_ocv_table[i - 1].soc_milli;
+			s64 s1 = pmi632_ocv_table[i].soc_milli;
 
-			return s0 + (int)div_s64((s64)(uv - uv0) * (s1 - s0), uv1 - uv0);
+			return s0 + div_s64((s64)(uv - uv0) * (s1 - s0), uv1 - uv0);
 		}
 	}
-	return 100;
+	return 100000;
 }
 
-static int pmi632_read_vbat_uv(struct pmi632_batt *pb)
+static int pmi632_read_reg_uv(struct pmi632_batt *pb, unsigned int reg, int fallback_uv)
 {
 	u8 buf[2] = { 0, 0 };
 	u16 raw;
-	int ret;
 
-	ret = regmap_bulk_read(pb->regmap, PMI632_QG_LAST_ADC_V_REG, buf, 2);
-	if (ret)
-		return 3850000;
+	if (regmap_bulk_read(pb->regmap, reg, buf, 2))
+		return fallback_uv;
 
 	raw = ((u16)buf[1] << 8) | buf[0];
-	if (raw < 10000 || raw > 26000)
-		return 3850000;
+	/* Valid Li-Ion range: ~2.5V (raw ~12844) .. ~4.7V (raw ~24147) */
+	if (raw < 12000 || raw > 25000)
+		return fallback_uv;
 
 	return (int)div_u64((u64)raw * PMI632_QG_V_UV_PER_LSB, 1000ULL);
 }
 
-static int pmi632_read_ibat_ua(struct pmi632_batt *pb)
+static int pmi632_read_vbat_uv(struct pmi632_batt *pb)
+{
+	return pmi632_read_reg_uv(pb, PMI632_QG_LAST_ADC_V_REG,
+				  pb->last_vbat_uv ? pb->last_vbat_uv : 3850000);
+}
+
+static int pmi632_read_raw_ibat_ua(struct pmi632_batt *pb)
 {
 	u8 buf[2] = { 0, 0 };
 	s16 raw;
-	int ret;
 
-	ret = regmap_bulk_read(pb->regmap, PMI632_QG_LAST_ADC_I_REG, buf, 2);
-	if (ret)
+	if (regmap_bulk_read(pb->regmap, PMI632_QG_LAST_ADC_I_REG, buf, 2))
 		return 0;
 
 	raw = (s16)(((u16)buf[1] << 8) | buf[0]);
+	/* Clamp bogus saturation (> 4.5A) */
+	if (raw > 29500 || raw < -29500)
+		return 0;
 	return (int)div_s64((s64)raw * PMI632_QG_I_UA_PER_LSB, 1000LL);
 }
 
@@ -161,20 +192,174 @@ static int pmi632_read_chgr_status(struct pmi632_batt *pb, int usb_online)
 	}
 }
 
-static int pmi632_read_soc(struct pmi632_batt *pb)
+/*
+ * Normalize IBAT to Linux power_supply convention:
+ *   ibat_ua < 0 : net charging (current INTO battery)
+ *   ibat_ua > 0 : net discharging (current OUT OF battery)
+ */
+static int pmi632_get_signed_ibat_ua(struct pmi632_batt *pb, int st, int usb)
 {
-	int uv = pmi632_read_vbat_uv(pb);
+	int raw_ua = pmi632_read_raw_ibat_ua(pb);
+
+	if (raw_ua == 0) {
+		/* Hardware ADC didn't refresh yet: use conservative fallback */
+		if (st == POWER_SUPPLY_STATUS_CHARGING)
+			return -1000000; /* ~1.0A typical charging */
+		if (st == POWER_SUPPLY_STATUS_DISCHARGING)
+			return 450000;   /* ~450mA typical active load */
+		return 0;
+	}
+
+	/*
+	 * Self-validate sign against hardware SMB5 charger state:
+	 * When USB is unplugged (discharging), current MUST leave the battery (> 0).
+	 * Qualcomm PMI632 QG normally reports >0 for discharge, <0 for charge.
+	 */
+	if (!usb && raw_ua < 0)
+		raw_ua = -raw_ua;
+
+	return raw_ua;
+}
+
+/*
+ * Update IR-compensated OCV, integrate coulomb counter, and smoothly advance reported SOC.
+ * Caller must hold pb->lock.
+ */
+static void pmi632_update_gauge_locked(struct pmi632_batt *pb, bool is_init)
+{
+	ktime_t now = ktime_get_boottime();
 	int usb = pmi632_read_usb_online(pb);
 	int st = pmi632_read_chgr_status(pb, usb);
+	int vbat_uv = pmi632_read_vbat_uv(pb);
+	int ibat_ua = pmi632_get_signed_ibat_ua(pb, st, usb);
+	s64 ir_drop_uv;
+	int ocv_uv;
+	s64 ocv_soc_milli;
+	s64 dt_ms = 0;
 
-	if (st == POWER_SUPPLY_STATUS_FULL)
-		return 100;
+	/*
+	 * IR-drop compensation:
+	 *   Discharging (ibat_ua > 0): Vbat sags below OCV -> OCV = Vbat + I * R
+	 *   Charging    (ibat_ua < 0): Vbat rises above OCV -> OCV = Vbat + I * R (subtracts)
+	 * Clamp compensation to [-350mV, +300mV] to guard against transient ADC spikes.
+	 */
+	ir_drop_uv = div_s64((s64)ibat_ua * PMI632_R_INT_MOHM, 1000LL);
+	ir_drop_uv = clamp_t(s64, ir_drop_uv, -350000LL, 300000LL);
+	ocv_uv = clamp(vbat_uv + (int)ir_drop_uv, 3200000, 4450000);
 
-	/* Compensate IR voltage rise while actively charging */
-	if (st == POWER_SUPPLY_STATUS_CHARGING && uv > 3600000)
-		uv -= 60000;
+	if (is_init) {
+		int pon_ocv = pmi632_read_reg_uv(pb, PMI632_QG_S7_PON_OCV_REG, 0);
+		int init_ocv = ocv_uv;
 
-	return clamp(pmi632_uv_to_soc(uv), 1, 100);
+		/* Prefer unloaded hardware S7 PON OCV if within plausible distance of current OCV */
+		if (pon_ocv >= 3400000 && pon_ocv <= 4420000 &&
+		    abs(pon_ocv - ocv_uv) < 250000)
+			init_ocv = (pon_ocv * 2 + ocv_uv) / 3;
+
+		pb->ocv_ema_uv = init_ocv;
+		pb->soc_milli = pmi632_uv_to_soc_milli(init_ocv);
+		if (st == POWER_SUPPLY_STATUS_FULL)
+			pb->soc_milli = 100000;
+		pb->reported_soc = clamp((int)div_s64(pb->soc_milli + 500, 1000), 1, 100);
+		pb->last_vbat_uv = vbat_uv;
+		pb->last_ibat_ua = ibat_ua;
+		pb->last_ocv_uv = init_ocv;
+		pb->last_status = st;
+		pb->last_usb_online = usb;
+		pb->last_sample_time = now;
+		pb->last_soc_step_time = now;
+		dev_info(pb->dev,
+			 "PMI632 gauge init: vbat=%dmV ibat=%dmA pon_ocv=%dmV ocv=%dmV soc=%d%% usb=%d st=%d\n",
+			 vbat_uv / 1000, ibat_ua / 1000, pon_ocv / 1000,
+			 init_ocv / 1000, pb->reported_soc, usb, st);
+		return;
+	}
+
+	dt_ms = ktime_ms_delta(now, pb->last_sample_time);
+	if (dt_ms < 500)
+		dt_ms = 500;
+	pb->last_sample_time = now;
+
+	/* After long s2idle sleep (>60s), battery is relaxed -> blend OCV faster and cap integration */
+	if (dt_ms > 60000) {
+		pb->ocv_ema_uv = (pb->ocv_ema_uv + ocv_uv) / 2;
+		dt_ms = 60000;
+	} else {
+		/* Smooth OCV with slow EMA (alpha = 1/8) to reject load/charger step transients */
+		pb->ocv_ema_uv = (pb->ocv_ema_uv * 7 + ocv_uv) / 8;
+	}
+	ocv_soc_milli = pmi632_uv_to_soc_milli(pb->ocv_ema_uv);
+
+	/*
+	 * 1. Coulomb-counter step:
+	 *    delta_soc_milli = (-ibat_ua * dt_ms) / (DESIGN_UAH * 36)
+	 *    (since 100,000 milli-percent = DESIGN_UAH * 3,600,000 uA*ms -> factor = 36)
+	 */
+	{
+		s64 delta_milli = div_s64(-(s64)ibat_ua * dt_ms, PMI632_BATT_DESIGN_UAH * 36LL);
+
+		pb->soc_milli += delta_milli;
+	}
+
+	/*
+	 * 2. Gentle OCV drift fusion:
+	 *    Pull coulomb counter toward smoothed OCV very slowly (3% of error per 5s sample),
+	 *    NEVER snapping abruptly when plugging or unplugging a charger!
+	 */
+	if (st == POWER_SUPPLY_STATUS_FULL) {
+		if (pb->soc_milli < 100000)
+			pb->soc_milli += 500;
+	} else {
+		s64 err = ocv_soc_milli - pb->soc_milli;
+
+		/* Only fuse in the physically consistent direction (prevents plug/unplug jumps) */
+		if ((st == POWER_SUPPLY_STATUS_CHARGING && ibat_ua < 0 && err > 0) ||
+		    (st == POWER_SUPPLY_STATUS_DISCHARGING && err < 0)) {
+			s64 corr = div_s64(err, 32);
+
+			corr = clamp_t(s64, corr, -250LL, 250LL);
+			pb->soc_milli += corr;
+		}
+	}
+
+	pb->soc_milli = clamp_t(s64, pb->soc_milli, 1000LL, 100000LL);
+
+	/*
+	 * 3. Monotonic, rate-limited integer SOC reporting:
+	 *    - Charging (net ibat < 0): only allow +1% at most every 15s
+	 *    - Discharging: only allow -1% at most every 25s (unless critical < 3.42V OCV)
+	 */
+	{
+		int target = clamp((int)div_s64(pb->soc_milli + 500, 1000), 1, 100);
+		s64 since_step_ms = ktime_ms_delta(now, pb->last_soc_step_time);
+
+		if (st == POWER_SUPPLY_STATUS_FULL) {
+			if (pb->reported_soc < 100 && since_step_ms >= 10000) {
+				pb->reported_soc++;
+				pb->last_soc_step_time = now;
+			}
+		} else if (st == POWER_SUPPLY_STATUS_CHARGING && ibat_ua < 0) {
+			if (target > pb->reported_soc && since_step_ms >= 15000) {
+				pb->reported_soc++;
+				pb->last_soc_step_time = now;
+			}
+		} else {
+			/* Discharging or net-discharging while plugged into weak USB */
+			s64 min_step = (pb->ocv_ema_uv < 3450000) ? 10000 : 25000;
+
+			if (target < pb->reported_soc && since_step_ms >= min_step) {
+				pb->reported_soc--;
+				pb->last_soc_step_time = now;
+			}
+		}
+		pb->reported_soc = clamp(pb->reported_soc, 1, 100);
+	}
+
+	pb->last_vbat_uv = vbat_uv;
+	pb->last_ibat_ua = ibat_ua;
+	pb->last_ocv_uv = pb->ocv_ema_uv;
+	pb->last_status = st;
+	pb->last_usb_online = usb;
 }
 
 static enum power_supply_property pmi632_batt_props[] = {
@@ -185,6 +370,7 @@ static enum power_supply_property pmi632_batt_props[] = {
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_VOLTAGE_OCV,
 	POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN,
 	POWER_SUPPLY_PROP_VOLTAGE_MIN_DESIGN,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
@@ -199,12 +385,12 @@ static int pmi632_batt_get_prop(struct power_supply *psy,
 				union power_supply_propval *val)
 {
 	struct pmi632_batt *pb = power_supply_get_drvdata(psy);
-	int usb = pmi632_read_usb_online(pb);
 	int soc;
 
+	mutex_lock(&pb->lock);
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
-		val->intval = pmi632_read_chgr_status(pb, usb);
+		val->intval = pb->last_status;
 		break;
 	case POWER_SUPPLY_PROP_HEALTH:
 		val->intval = POWER_SUPPLY_HEALTH_GOOD;
@@ -216,10 +402,10 @@ static int pmi632_batt_get_prop(struct power_supply *psy,
 		val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
-		val->intval = pmi632_read_soc(pb);
+		val->intval = pb->reported_soc;
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY_LEVEL:
-		soc = pmi632_read_soc(pb);
+		soc = pb->reported_soc;
 		if (soc >= 100)
 			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_FULL;
 		else if (soc >= 85)
@@ -232,7 +418,10 @@ static int pmi632_batt_get_prop(struct power_supply *psy,
 			val->intval = POWER_SUPPLY_CAPACITY_LEVEL_CRITICAL;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
-		val->intval = pmi632_read_vbat_uv(pb);
+		val->intval = pb->last_vbat_uv;
+		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_OCV:
+		val->intval = pb->last_ocv_uv;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX_DESIGN:
 		val->intval = 4400000;
@@ -241,21 +430,23 @@ static int pmi632_batt_get_prop(struct power_supply *psy,
 		val->intval = 3400000;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
-		val->intval = pmi632_read_ibat_ua(pb);
+		val->intval = pb->last_ibat_ua;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN:
 	case POWER_SUPPLY_PROP_CHARGE_FULL:
-		val->intval = PMI632_BATT_DESIGN_UAH;
+		val->intval = (int)PMI632_BATT_DESIGN_UAH;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_COUNTER:
-		val->intval = (PMI632_BATT_DESIGN_UAH / 100) * pmi632_read_soc(pb);
+		val->intval = (int)div_s64(PMI632_BATT_DESIGN_UAH * pb->soc_milli, 100000LL);
 		break;
 	case POWER_SUPPLY_PROP_TEMP:
 		val->intval = 280; /* 28.0 C nominal */
 		break;
 	default:
+		mutex_unlock(&pb->lock);
 		return -EINVAL;
 	}
+	mutex_unlock(&pb->lock);
 	return 0;
 }
 
@@ -272,7 +463,11 @@ static int pmi632_usb_get_prop(struct power_supply *psy,
 			       union power_supply_propval *val)
 {
 	struct pmi632_batt *pb = power_supply_get_drvdata(psy);
-	int online = pmi632_read_usb_online(pb);
+	int online;
+
+	mutex_lock(&pb->lock);
+	online = pb->last_usb_online;
+	mutex_unlock(&pb->lock);
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_ONLINE:
@@ -286,7 +481,7 @@ static int pmi632_usb_get_prop(struct power_supply *psy,
 		val->intval = 5000000;
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_MAX:
-		val->intval = 1500000;
+		val->intval = 2000000;
 		break;
 	default:
 		return -EINVAL;
@@ -313,19 +508,22 @@ static const struct power_supply_desc pmi632_usb_desc = {
 static void pmi632_poll_work_fn(struct work_struct *work)
 {
 	struct pmi632_batt *pb = container_of(to_delayed_work(work), struct pmi632_batt, poll_work);
-	int usb = pmi632_read_usb_online(pb);
-	int st = pmi632_read_chgr_status(pb, usb);
-	int soc = pmi632_read_soc(pb);
+	int prev_usb, prev_st, prev_soc;
+	bool changed_usb, changed_batt;
 
-	if (usb != pb->last_usb_online) {
-		pb->last_usb_online = usb;
+	mutex_lock(&pb->lock);
+	prev_usb = pb->last_usb_online;
+	prev_st = pb->last_status;
+	prev_soc = pb->reported_soc;
+	pmi632_update_gauge_locked(pb, false);
+	changed_usb = (pb->last_usb_online != prev_usb);
+	changed_batt = changed_usb || (pb->last_status != prev_st) || (pb->reported_soc != prev_soc);
+	mutex_unlock(&pb->lock);
+
+	if (changed_usb)
 		power_supply_changed(pb->usb_psy);
+	if (changed_batt)
 		power_supply_changed(pb->batt_psy);
-	} else if (st != pb->last_status || soc != pb->last_soc) {
-		pb->last_status = st;
-		pb->last_soc = soc;
-		power_supply_changed(pb->batt_psy);
-	}
 
 	schedule_delayed_work(&pb->poll_work, msecs_to_jiffies(PMI632_POLL_INTERVAL_MS));
 }
@@ -335,16 +533,20 @@ static int oppo_pmi632_battery_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct power_supply_config cfg = {};
 	struct pmi632_batt *pb;
-	int vbat, soc, usb, st;
 
 	pb = devm_kzalloc(dev, sizeof(*pb), GFP_KERNEL);
 	if (!pb)
 		return -ENOMEM;
 
 	pb->dev = dev;
+	mutex_init(&pb->lock);
 	pb->regmap = dev_get_regmap(dev->parent, NULL);
 	if (!pb->regmap)
 		return dev_err_probe(dev, -ENODEV, "Failed to get parent PMI632 regmap\n");
+
+	mutex_lock(&pb->lock);
+	pmi632_update_gauge_locked(pb, true);
+	mutex_unlock(&pb->lock);
 
 	cfg.drv_data = pb;
 	cfg.of_node = dev->of_node;
@@ -357,20 +559,10 @@ static int oppo_pmi632_battery_probe(struct platform_device *pdev)
 	if (IS_ERR(pb->usb_psy))
 		return dev_err_probe(dev, PTR_ERR(pb->usb_psy), "Failed to register usb psy\n");
 
-	usb = pmi632_read_usb_online(pb);
-	st = pmi632_read_chgr_status(pb, usb);
-	vbat = pmi632_read_vbat_uv(pb);
-	soc = pmi632_read_soc(pb);
-	pb->last_usb_online = usb;
-	pb->last_status = st;
-	pb->last_soc = soc;
-
 	INIT_DELAYED_WORK(&pb->poll_work, pmi632_poll_work_fn);
 	schedule_delayed_work(&pb->poll_work, msecs_to_jiffies(PMI632_POLL_INTERVAL_MS));
 
 	platform_set_drvdata(pdev, pb);
-	dev_info(dev, "OPPO PCHM30 PMI632 battery probed: vbat=%dmV soc=%d%% usb=%d chg_st=%d\n",
-		 vbat / 1000, soc, usb, st);
 	return 0;
 }
 
@@ -398,5 +590,5 @@ static struct platform_driver oppo_pmi632_battery_driver = {
 module_platform_driver(oppo_pmi632_battery_driver);
 
 MODULE_AUTHOR("PCHM30 Mainline Bring-up");
-MODULE_DESCRIPTION("Read-only PMI632 SMB5/QGauge battery & USB driver for OPPO PCHM30");
+MODULE_DESCRIPTION("OPPO PCHM30 PMI632 SMB5 + QGauge Coulomb-Counter Battery Driver");
 MODULE_LICENSE("GPL");

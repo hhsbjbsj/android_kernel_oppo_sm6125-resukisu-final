@@ -229,8 +229,8 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
     setup_c.write_text(text, encoding="utf-8")
     print(f"[PASS] Injected built-in PCHM30 DTB ({compiled_dtb.stat().st_size} B) + warm-reboot watchdog into arch/arm64/kernel/")
 
-    # 3. Stabilize SM6125 SKhynix UFS 2.1 link on PCHM30: enable safe clk_gating + hibern8 (saves 300/240/150MHz
-    #    UFS clocks + M-PHY power at idle!) while keeping broken SM6125 clk_scaling & aggr_power_collapse disabled.
+    # 3. Stabilize SM6125 SKhynix UFS 2.1 link on PCHM30: skip unstable clk_scaling/hibern8/clkgating/rpm_autosuspend
+    #    (v46 test confirmed UFSHCD_CAP_HIBERN8_WITH_CLK_GATING trips saved_uic_err=64 on SKhynix M-PHY -> keep disabled!)
     ufs_qcom = kernel_dir / "drivers/ufs/host/ufs-qcom.c"
     if ufs_qcom.is_file():
         uq_text = ufs_qcom.read_text(encoding="utf-8")
@@ -241,15 +241,13 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                 raise SystemExit("[FATAL] Could not locate ufs_qcom_set_caps() in drivers/ufs/host/ufs-qcom.c")
             patch = (
                 '\tif (of_machine_is_compatible("oppo,pchm30")) {\n'
-                '\t\thba->caps |= UFSHCD_CAP_CLK_GATING;\n'
-                '\t\thba->caps |= UFSHCD_CAP_HIBERN8_WITH_CLK_GATING;\n'
-                '\t\tdev_info(hba->dev, "pchm30: UFS clk_gating + hibern8 enabled (clk_scaling/aggr_pc disabled)\\n");\n'
+                '\t\tdev_info(hba->dev, "pchm30: keeping UFS link active (disabling broken SM6125 clk_scaling/hibern8/clkgate)\\n");\n'
                 '\t\treturn;\n'
                 '\t}\n'
             )
             uq_text = uq_text[: m_cap.end()] + patch + uq_text[m_cap.end() :]
             ufs_qcom.write_text(uq_text, encoding="utf-8")
-            print("[PASS] Patched ufs_qcom_set_caps() in drivers/ufs/host/ufs-qcom.c (v46 clk_gating + hibern8)")
+            print("[PASS] Patched ufs_qcom_set_caps() in drivers/ufs/host/ufs-qcom.c for PCHM30 UFS stability")
 
     # 4. Stage native BOE NT36525B 3-lane DSI panel driver (compiled via CONFIG_DRM_MSM_DSI=y -> zero Kconfig/ccache churn!)
     repo_root = Path(__file__).resolve().parent.parent

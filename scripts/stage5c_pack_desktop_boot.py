@@ -812,12 +812,19 @@ done
 [ -w /sys/devices/platform/soc/1613000.phy/power/control ] && echo auto > /sys/devices/platform/soc/1613000.phy/power/control 2>/dev/null
 [ -w /sys/devices/platform/soc/4ef8800.usb/power/control ] && echo auto > /sys/devices/platform/soc/4ef8800.usb/power/control 2>/dev/null
 
-# 6. On daily persistent /data boot_completed: disable heavy ColorOS 200px RenderEngine window blurs
-#    and ensure SystemUI & Launcher are AOT speed-compiled once in background
+# 6. On daily persistent /data boot_completed: re-apply VM/IO/blurs after ROM boot_completed rc runs,
+#    disable heavy ColorOS 200px RenderEngine window blurs, and ensure SystemUI & Launcher are AOT speed-compiled
 if [ "$PHASE" = "completed" ] && [ -f /dev/hal612/daily_real_data ]; then
-    settings put global disable_window_blurs 1 2>/dev/null
     (
-        sleep 8
+        sleep 4
+        [ -w /proc/sys/vm/swappiness ] && echo 60 > /proc/sys/vm/swappiness 2>/dev/null
+        [ -w /proc/sys/vm/vfs_cache_pressure ] && echo 80 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null
+        for blk in /sys/block/sd*; do
+            [ -w "$blk/queue/read_ahead_kb" ] && echo 128 > "$blk/queue/read_ahead_kb" 2>/dev/null
+            [ -w "$blk/queue/iostats" ] && echo 0 > "$blk/queue/iostats" 2>/dev/null
+        done
+        settings put global disable_window_blurs 1 2>/dev/null
+        sleep 6
         for pkg in com.android.systemui com.android.launcher; do
             if ! dumpsys package "$pkg" 2>/dev/null | grep -q 'status=speed\]'; then
                 cmd package compile -m speed "$pkg" >/dev/null 2>&1

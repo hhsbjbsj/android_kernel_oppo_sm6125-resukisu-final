@@ -498,6 +498,7 @@ class DrmDisplay {
                 drmModeAtomicFree(req);
             }
             need_modeset_ = true;
+            test_plan_cache_.clear();
         } else {
             need_modeset_ = true;
             if (last_brightness_ <= 0.0f) last_brightness_ = 0.85f;
@@ -531,10 +532,47 @@ class DrmDisplay {
         std::lock_guard<std::mutex> lk(mutex_);
         if (!power_on_ || need_modeset_ || entries.empty()) return false;
 
+        // Build a geometry/format/blend structural signature (independent of swapchain fb_id)
+        // so steady-state scrolling/video skips redundant DRM_MODE_ATOMIC_TEST_ONLY ioctls
+        // that contend with kernel crtc->mutex during NONBLOCK VBlank commits!
+        uint64_t sig = 1469598103934665603ULL;
+        auto mix = [&](uint64_t v) {
+            sig ^= v;
+            sig *= 1099511628211ULL;
+        };
+        mix(entries.size());
+
         std::vector<uint32_t> fb_ids(entries.size(), 0);
         for (size_t i = 0; i < entries.size(); ++i) {
             const auto& e = entries[i];
             if (!e.buf || e.plane_idx >= planes_.size()) return false;
+            bool need_alpha = (e.blend != BlendMode::NONE) && has_alpha_fourcc(e.buf->drm_fourcc);
+            uint32_t fmt = need_alpha ? e.buf->drm_fourcc : opaque_fourcc_for(e.buf->drm_fourcc);
+            mix(e.plane_idx);
+            mix(e.buf->width);
+            mix(e.buf->height);
+            mix(e.buf->byte_stride);
+            mix(fmt);
+            mix(e.zpos);
+            mix(static_cast<uint64_t>(e.blend));
+            mix(static_cast<uint64_t>(lround(static_cast<double>(e.alpha) * 65535.0)));
+            mix(e.src_x_fp16);
+            mix(e.src_y_fp16);
+            mix(e.src_w_fp16);
+            mix(e.src_h_fp16);
+            mix(static_cast<uint32_t>(e.crtc_x));
+            mix(static_cast<uint32_t>(e.crtc_y));
+            mix(e.crtc_w);
+            mix(e.crtc_h);
+        }
+
+        auto cit = test_plan_cache_.find(sig);
+        if (cit != test_plan_cache_.end()) {
+            return cit->second;
+        }
+
+        for (size_t i = 0; i < entries.size(); ++i) {
+            const auto& e = entries[i];
             bool need_alpha = (e.blend != BlendMode::NONE) && has_alpha_fourcc(e.buf->drm_fourcc);
             uint32_t fb = ensureFbLocked(*e.buf, need_alpha);
             if (!fb) return false;
@@ -546,7 +584,10 @@ class DrmDisplay {
         if (!req) return false;
         int ret = drmModeAtomicCommit(drm_fd_, req, DRM_MODE_ATOMIC_TEST_ONLY, nullptr);
         drmModeAtomicFree(req);
-        return ret == 0;
+        bool ok = (ret == 0);
+        if (test_plan_cache_.size() >= 128) test_plan_cache_.clear();
+        test_plan_cache_[sig] = ok;
+        return ok;
     }
 
     // Present 1..N hardware planes atomically. Takes ownership of all entry.in_fence_fd and closes them.
@@ -947,6 +988,7 @@ class DrmDisplay {
 
     std::mutex mutex_;
     std::unordered_map<int32_t, CachedBuffer> client_slots_;
+    std::unordered_map<uint64_t, bool> test_plan_cache_;
 };
 
 struct LayerState {

@@ -3,10 +3,13 @@
 #include <aidl/android/hardware/graphics/common/BlendMode.h>
 #include <aidl/android/hardware/graphics/common/Dataspace.h>
 #include <aidl/android/hardware/graphics/common/DisplayDecorationSupport.h>
+#include <aidl/android/hardware/graphics/common/FRect.h>
 #include <aidl/android/hardware/graphics/common/Hdr.h>
 #include <aidl/android/hardware/graphics/common/HdrConversionCapability.h>
 #include <aidl/android/hardware/graphics/common/HdrConversionStrategy.h>
 #include <aidl/android/hardware/graphics/common/PixelFormat.h>
+#include <aidl/android/hardware/graphics/common/Rect.h>
+#include <aidl/android/hardware/graphics/common/Transform.h>
 #include <aidl/android/hardware/graphics/composer3/BnComposer.h>
 #include <aidl/android/hardware/graphics/composer3/BnComposerClient.h>
 #include <aidl/android/hardware/graphics/composer3/Capability.h>
@@ -40,6 +43,7 @@
 #include <aidl/android/hardware/graphics/composer3/PresentFence.h>
 #include <aidl/android/hardware/graphics/composer3/PresentOrValidate.h>
 #include <aidl/android/hardware/graphics/composer3/ReadbackBufferAttributes.h>
+#include <aidl/android/hardware/graphics/composer3/ReleaseFences.h>
 #include <aidl/android/hardware/graphics/composer3/RenderIntent.h>
 #include <aidl/android/hardware/graphics/composer3/VirtualDisplay.h>
 #include <aidl/android/hardware/graphics/composer3/VsyncPeriodChangeConstraints.h>
@@ -58,6 +62,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <time.h>
 #include <unistd.h>
@@ -65,6 +70,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -86,12 +92,16 @@ namespace {
 using namespace ::aidl::android::hardware::graphics::composer3;
 using ::aidl::android::hardware::common::NativeHandle;
 using ::aidl::android::hardware::drm::HdcpLevels;
+using ::aidl::android::hardware::graphics::common::BlendMode;
 using ::aidl::android::hardware::graphics::common::Dataspace;
 using ::aidl::android::hardware::graphics::common::DisplayDecorationSupport;
+using ::aidl::android::hardware::graphics::common::FRect;
 using ::aidl::android::hardware::graphics::common::Hdr;
 using ::aidl::android::hardware::graphics::common::HdrConversionCapability;
 using ::aidl::android::hardware::graphics::common::HdrConversionStrategy;
 using ::aidl::android::hardware::graphics::common::PixelFormat;
+using ::aidl::android::hardware::graphics::common::Rect;
+using ::aidl::android::hardware::graphics::common::Transform;
 using ::ndk::ScopedAStatus;
 using ::ndk::ScopedFileDescriptor;
 
@@ -106,6 +116,20 @@ static int64_t now_monotonic_ns() {
     struct timespec ts{};
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+}
+
+static bool is_identity_matrix(const std::vector<float>& m) {
+    if (m.size() != 16) return true;
+    static constexpr float kId[16] = {
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1,
+    };
+    for (int i = 0; i < 16; ++i) {
+        if (std::fabs(m[i] - kId[i]) > 1e-4f) return false;
+    }
+    return true;
 }
 
 static uint32_t find_prop_id(int fd, uint32_t obj_id, uint32_t obj_type, const char* name) {
@@ -151,9 +175,78 @@ struct CachedBuffer {
     uint32_t height = 0;
     uint32_t byte_stride = 0;
     uint32_t drm_fourcc = 0;
+    uint32_t num_planes = 1;
+    uint32_t plane_offset[3] = {0, 0, 0};
+    uint32_t plane_stride[3] = {0, 0, 0};
     uint32_t gem_handle = 0;
-    uint32_t fb_id = 0;
+    uint32_t fb_id_opaque = 0;
+    uint32_t fb_id_alpha = 0;
 };
+
+struct DrmPlaneInfo {
+    uint32_t plane_id = 0;
+    uint64_t type = DRM_PLANE_TYPE_OVERLAY;
+    bool is_vig = false;
+    std::vector<uint32_t> formats;
+
+    uint32_t prop_fb_id = 0;
+    uint32_t prop_crtc_id = 0;
+    uint32_t prop_src_x = 0;
+    uint32_t prop_src_y = 0;
+    uint32_t prop_src_w = 0;
+    uint32_t prop_src_h = 0;
+    uint32_t prop_crtc_x = 0;
+    uint32_t prop_crtc_y = 0;
+    uint32_t prop_crtc_w = 0;
+    uint32_t prop_crtc_h = 0;
+    uint32_t prop_in_fence = 0;
+    uint32_t prop_zpos = 0;
+    uint32_t prop_alpha = 0;
+    uint32_t prop_blend_mode = 0;
+
+    bool has_blend_none = false;
+    bool has_blend_premult = false;
+    bool has_blend_coverage = false;
+    uint64_t blend_none_val = 0;
+    uint64_t blend_premult_val = 1;
+    uint64_t blend_coverage_val = 2;
+
+    bool supportsFormat(uint32_t fourcc) const {
+        return std::find(formats.begin(), formats.end(), fourcc) != formats.end();
+    }
+};
+
+struct PlaneCommitEntry {
+    size_t plane_idx = 0;
+    int64_t layer_id = -1;  // -1 for ClientTarget
+    CachedBuffer* buf = nullptr;
+    int in_fence_fd = -1;   // borrowed for TEST_ONLY, owned/closed on real present
+    uint32_t zpos = 0;
+    float alpha = 1.0f;
+    BlendMode blend = BlendMode::NONE;
+    uint32_t src_x_fp16 = 0;
+    uint32_t src_y_fp16 = 0;
+    uint32_t src_w_fp16 = 0;
+    uint32_t src_h_fp16 = 0;
+    int32_t crtc_x = 0;
+    int32_t crtc_y = 0;
+    uint32_t crtc_w = 0;
+    uint32_t crtc_h = 0;
+};
+
+static bool is_yuv_fourcc(uint32_t fourcc) {
+    return fourcc == DRM_FORMAT_NV12 || fourcc == DRM_FORMAT_NV21 || fourcc == DRM_FORMAT_YVU420;
+}
+
+static bool has_alpha_fourcc(uint32_t fourcc) {
+    return fourcc == DRM_FORMAT_ABGR8888 || fourcc == DRM_FORMAT_ARGB8888;
+}
+
+static uint32_t opaque_fourcc_for(uint32_t fourcc) {
+    if (fourcc == DRM_FORMAT_ABGR8888) return DRM_FORMAT_XBGR8888;
+    if (fourcc == DRM_FORMAT_ARGB8888) return DRM_FORMAT_XRGB8888;
+    return fourcc;
+}
 
 class DrmDisplay {
   public:
@@ -193,7 +286,6 @@ class DrmDisplay {
                         }
                     }
 
-                    // Pick CRTC
                     if (conn->encoder_id) {
                         drmModeEncoder* enc = drmModeGetEncoder(fd, conn->encoder_id);
                         if (enc) {
@@ -229,52 +321,92 @@ class DrmDisplay {
             return false;
         }
 
-        // Find primary plane for crtc_index_
+        // Discover ALL planes compatible with crtc_index_ (Primary VIG + Overlay DMA pipes)
         drmModePlaneRes* pres = drmModeGetPlaneResources(drm_fd_);
         if (pres) {
             for (uint32_t i = 0; i < pres->count_planes; ++i) {
                 drmModePlane* pl = drmModeGetPlane(drm_fd_, pres->planes[i]);
                 if (!pl) continue;
                 if (pl->possible_crtcs & (1U << crtc_index_)) {
-                    uint64_t ptype = get_prop_value(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "type");
-                    if (ptype == DRM_PLANE_TYPE_PRIMARY) {
-                        plane_id_ = pl->plane_id;
-                        drmModeFreePlane(pl);
-                        break;
+                    DrmPlaneInfo info{};
+                    info.plane_id = pl->plane_id;
+                    info.type = get_prop_value(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "type");
+                    info.formats.assign(pl->formats, pl->formats + pl->count_formats);
+                    info.is_vig = info.supportsFormat(DRM_FORMAT_NV12);
+                    info.prop_fb_id = find_prop_id(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "FB_ID");
+                    info.prop_crtc_id = find_prop_id(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "CRTC_ID");
+                    info.prop_src_x = find_prop_id(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "SRC_X");
+                    info.prop_src_y = find_prop_id(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "SRC_Y");
+                    info.prop_src_w = find_prop_id(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "SRC_W");
+                    info.prop_src_h = find_prop_id(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "SRC_H");
+                    info.prop_crtc_x = find_prop_id(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "CRTC_X");
+                    info.prop_crtc_y = find_prop_id(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "CRTC_Y");
+                    info.prop_crtc_w = find_prop_id(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "CRTC_W");
+                    info.prop_crtc_h = find_prop_id(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "CRTC_H");
+                    info.prop_in_fence = find_prop_id(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "IN_FENCE_FD");
+                    info.prop_zpos = find_prop_id(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "zpos");
+                    info.prop_alpha = find_prop_id(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "alpha");
+                    info.prop_blend_mode = find_prop_id(drm_fd_, pl->plane_id, DRM_MODE_OBJECT_PLANE, "pixel blend mode");
+
+                    if (info.prop_blend_mode) {
+                        drmModePropertyRes* bp = drmModeGetProperty(drm_fd_, info.prop_blend_mode);
+                        if (bp) {
+                            for (int e = 0; e < bp->count_enums; ++e) {
+                                if (strcmp(bp->enums[e].name, "None") == 0) {
+                                    info.has_blend_none = true;
+                                    info.blend_none_val = bp->enums[e].value;
+                                } else if (strcmp(bp->enums[e].name, "Pre-multiplied") == 0) {
+                                    info.has_blend_premult = true;
+                                    info.blend_premult_val = bp->enums[e].value;
+                                } else if (strcmp(bp->enums[e].name, "Coverage") == 0) {
+                                    info.has_blend_coverage = true;
+                                    info.blend_coverage_val = bp->enums[e].value;
+                                }
+                            }
+                            drmModeFreeProperty(bp);
+                        }
+                    }
+
+                    if (info.type == DRM_PLANE_TYPE_PRIMARY || info.type == DRM_PLANE_TYPE_OVERLAY) {
+                        planes_.push_back(std::move(info));
                     }
                 }
                 drmModeFreePlane(pl);
             }
             drmModeFreePlaneResources(pres);
         }
-        if (!plane_id_) {
+
+        // Put PRIMARY plane at index 0, then OVERLAY planes
+        std::stable_sort(planes_.begin(), planes_.end(), [](const DrmPlaneInfo& a, const DrmPlaneInfo& b) {
+            if (a.type == DRM_PLANE_TYPE_PRIMARY && b.type != DRM_PLANE_TYPE_PRIMARY) return true;
+            if (a.type != DRM_PLANE_TYPE_PRIMARY && b.type == DRM_PLANE_TYPE_PRIMARY) return false;
+            return a.plane_id < b.plane_id;
+        });
+
+        if (planes_.empty() || planes_[0].type != DRM_PLANE_TYPE_PRIMARY) {
             ALOGE("Failed to find DRM primary plane!");
             return false;
         }
 
-        // Look up atomic properties
+        for (size_t i = 0; i < planes_.size(); ++i) {
+            const auto& p = planes_[i];
+            ALOGI("DPU plane[%zu]: id=%u type=%llu vig=%d fmts=%zu zpos=%u alpha=%u blend=%u(none=%d/pre=%d/cov=%d) infence=%u",
+                  i, p.plane_id, static_cast<unsigned long long>(p.type), p.is_vig ? 1 : 0,
+                  p.formats.size(), p.prop_zpos, p.prop_alpha, p.prop_blend_mode,
+                  p.has_blend_none ? 1 : 0, p.has_blend_premult ? 1 : 0, p.has_blend_coverage ? 1 : 0,
+                  p.prop_in_fence);
+        }
+
         prop_conn_crtc_id_ = find_prop_id(drm_fd_, conn_id_, DRM_MODE_OBJECT_CONNECTOR, "CRTC_ID");
         prop_crtc_active_ = find_prop_id(drm_fd_, crtc_id_, DRM_MODE_OBJECT_CRTC, "ACTIVE");
         prop_crtc_mode_id_ = find_prop_id(drm_fd_, crtc_id_, DRM_MODE_OBJECT_CRTC, "MODE_ID");
         prop_crtc_out_fence_ = find_prop_id(drm_fd_, crtc_id_, DRM_MODE_OBJECT_CRTC, "OUT_FENCE_PTR");
-        prop_plane_fb_id_ = find_prop_id(drm_fd_, plane_id_, DRM_MODE_OBJECT_PLANE, "FB_ID");
-        prop_plane_crtc_id_ = find_prop_id(drm_fd_, plane_id_, DRM_MODE_OBJECT_PLANE, "CRTC_ID");
-        prop_plane_src_x_ = find_prop_id(drm_fd_, plane_id_, DRM_MODE_OBJECT_PLANE, "SRC_X");
-        prop_plane_src_y_ = find_prop_id(drm_fd_, plane_id_, DRM_MODE_OBJECT_PLANE, "SRC_Y");
-        prop_plane_src_w_ = find_prop_id(drm_fd_, plane_id_, DRM_MODE_OBJECT_PLANE, "SRC_W");
-        prop_plane_src_h_ = find_prop_id(drm_fd_, plane_id_, DRM_MODE_OBJECT_PLANE, "SRC_H");
-        prop_plane_crtc_x_ = find_prop_id(drm_fd_, plane_id_, DRM_MODE_OBJECT_PLANE, "CRTC_X");
-        prop_plane_crtc_y_ = find_prop_id(drm_fd_, plane_id_, DRM_MODE_OBJECT_PLANE, "CRTC_Y");
-        prop_plane_crtc_w_ = find_prop_id(drm_fd_, plane_id_, DRM_MODE_OBJECT_PLANE, "CRTC_W");
-        prop_plane_crtc_h_ = find_prop_id(drm_fd_, plane_id_, DRM_MODE_OBJECT_PLANE, "CRTC_H");
-        prop_plane_in_fence_ = find_prop_id(drm_fd_, plane_id_, DRM_MODE_OBJECT_PLANE, "IN_FENCE_FD");
 
         if (drmModeCreatePropertyBlob(drm_fd_, &mode_, sizeof(mode_), &mode_blob_id_) != 0) {
             ALOGE("drmModeCreatePropertyBlob failed: %s", strerror(errno));
             return false;
         }
 
-        // Discover sysfs backlight
         DIR* d = opendir("/sys/class/backlight");
         if (d) {
             struct dirent* ent;
@@ -297,13 +429,13 @@ class DrmDisplay {
             closedir(d);
         }
 
-        ALOGI("DRM initialized cleanly: plane=%u mode_blob=%u out_fence_prop=%u in_fence_prop=%u",
-              plane_id_, mode_blob_id_, prop_crtc_out_fence_, prop_plane_in_fence_);
+        ALOGI("DRM v46 initialized cleanly: %zu DPU planes, mode_blob=%u out_fence_prop=%u",
+              planes_.size(), mode_blob_id_, prop_crtc_out_fence_);
         return true;
     }
 
     ~DrmDisplay() {
-        clearSlots();
+        clearClientSlots();
         if (prev_out_fence_ >= 0) {
             close(prev_out_fence_);
             prev_out_fence_ = -1;
@@ -323,8 +455,6 @@ class DrmDisplay {
         if (clamped > 0.0f) {
             last_brightness_ = clamped;
         }
-        // Defer turning backlight ON until after the first valid frame's atomic modeset + VBlank
-        // completes, eliminating wake-up / charging-animation screen flash and stale-GRAM flicker.
         if (!allow_during_modeset && clamped > 0.0f && (!power_on_ || need_modeset_)) {
             return;
         }
@@ -354,8 +484,10 @@ class DrmDisplay {
             setBrightnessLocked(0.0f, /*allow_during_modeset=*/true);
             drmModeAtomicReq* req = drmModeAtomicAlloc();
             if (req) {
-                drmModeAtomicAddProperty(req, plane_id_, prop_plane_fb_id_, 0);
-                drmModeAtomicAddProperty(req, plane_id_, prop_plane_crtc_id_, 0);
+                for (const auto& p : planes_) {
+                    drmModeAtomicAddProperty(req, p.plane_id, p.prop_fb_id, 0);
+                    drmModeAtomicAddProperty(req, p.plane_id, p.prop_crtc_id, 0);
+                }
                 drmModeAtomicAddProperty(req, conn_id_, prop_conn_crtc_id_, 0);
                 drmModeAtomicAddProperty(req, crtc_id_, prop_crtc_active_, 0);
                 drmModeAtomicAddProperty(req, crtc_id_, prop_crtc_mode_id_, 0);
@@ -373,158 +505,127 @@ class DrmDisplay {
         return true;
     }
 
-    void updateClientTargetSlot(int32_t slot, const NativeHandle& nh) {
+    bool importHandle(CachedBuffer& entry, const NativeHandle& nh, bool allow_fallback_dims) {
         std::lock_guard<std::mutex> lk(mutex_);
-        if (nh.fds.empty() || nh.ints.size() < static_cast<size_t>(PCHM30_NUM_INTS)) {
-            return;
-        }
-        int src_fd = nh.fds[0].get();
-        if (src_fd < 0) return;
-
-        pchm30_handle_t hdr{};
-        memcpy(&hdr.magic_gmsm, nh.ints.data(), PCHM30_NUM_INTS * sizeof(int32_t));
-        uint64_t bid = pchm30_u64(hdr.buffer_id_lo, hdr.buffer_id_hi);
-
-        auto& entry = slots_[slot];
-        if (entry.fb_id != 0 && entry.buffer_id == bid && hdr.pchm30_magic == PCHM30_HANDLE_MAGIC) {
-            // Same buffer already imported for this slot
-            return;
-        }
-        freeSlotLocked(entry);
-
-        int dup_fd = fcntl(src_fd, F_DUPFD_CLOEXEC, 0);
-        if (dup_fd < 0) return;
-
-        entry.dmabuf_fd = dup_fd;
-        if (hdr.pchm30_magic == PCHM30_HANDLE_MAGIC) {
-            entry.buffer_id = bid;
-            entry.width = hdr.width;
-            entry.height = hdr.height;
-            entry.byte_stride = hdr.byte_stride;
-            entry.drm_fourcc = hdr.drm_fourcc;
-        } else {
-            entry.buffer_id = 0;
-            entry.width = width_;
-            entry.height = height_;
-            entry.byte_stride = pchm30_align_up(width_, 64) * 4;
-            entry.drm_fourcc = DRM_FORMAT_XBGR8888;
-        }
+        return importHandleLocked(entry, nh, allow_fallback_dims);
     }
 
-    bool presentSlot(int32_t slot, int acquire_fence_fd, int* out_present_fence_fd) {
-        if (out_present_fence_fd) *out_present_fence_fd = -1;
+    void freeBuffer(CachedBuffer& entry) {
         std::lock_guard<std::mutex> lk(mutex_);
+        freeBufferLocked(entry);
+    }
 
-        if (!power_on_) {
-            if (acquire_fence_fd >= 0) close(acquire_fence_fd);
-            return true;
+    void updateClientTargetSlot(int32_t slot, const NativeHandle& nh) {
+        std::lock_guard<std::mutex> lk(mutex_);
+        importHandleLocked(client_slots_[slot], nh, /*allow_fallback_dims=*/true);
+    }
+
+    CachedBuffer* getClientTargetBuffer(int32_t slot) {
+        std::lock_guard<std::mutex> lk(mutex_);
+        auto it = client_slots_.find(slot);
+        if (it == client_slots_.end() || it->second.dmabuf_fd < 0) return nullptr;
+        return &it->second;
+    }
+
+    bool testAtomicPlan(const std::vector<PlaneCommitEntry>& entries) {
+        std::lock_guard<std::mutex> lk(mutex_);
+        if (!power_on_ || need_modeset_ || entries.empty()) return false;
+
+        std::vector<uint32_t> fb_ids(entries.size(), 0);
+        for (size_t i = 0; i < entries.size(); ++i) {
+            const auto& e = entries[i];
+            if (!e.buf || e.plane_idx >= planes_.size()) return false;
+            bool need_alpha = (e.blend != BlendMode::NONE) && has_alpha_fourcc(e.buf->drm_fourcc);
+            uint32_t fb = ensureFbLocked(*e.buf, need_alpha);
+            if (!fb) return false;
+            fb_ids[i] = fb;
         }
 
-        auto it = slots_.find(slot);
-        if (it == slots_.end() || it->second.dmabuf_fd < 0) {
-            if (acquire_fence_fd >= 0) close(acquire_fence_fd);
+        drmModeAtomicReq* req = buildAtomicReqLocked(entries, fb_ids, nullptr, /*include_in_fences=*/false,
+                                                     /*for_modeset=*/false);
+        if (!req) return false;
+        int ret = drmModeAtomicCommit(drm_fd_, req, DRM_MODE_ATOMIC_TEST_ONLY, nullptr);
+        drmModeAtomicFree(req);
+        return ret == 0;
+    }
+
+    // Present 1..N hardware planes atomically. Takes ownership of all entry.in_fence_fd and closes them.
+    bool presentPlan(std::vector<PlaneCommitEntry>& entries, int* out_present_fence_fd) {
+        if (out_present_fence_fd) *out_present_fence_fd = -1;
+        auto close_all_fences = [&]() {
+            for (auto& e : entries) {
+                if (e.in_fence_fd >= 0) {
+                    close(e.in_fence_fd);
+                    e.in_fence_fd = -1;
+                }
+            }
+        };
+
+        std::lock_guard<std::mutex> lk(mutex_);
+        if (!power_on_) {
+            close_all_fences();
+            return true;
+        }
+        if (entries.empty()) {
+            close_all_fences();
             return false;
         }
 
-        CachedBuffer& buf = it->second;
-        if (buf.fb_id == 0) {
-            if (drmPrimeFDToHandle(drm_fd_, buf.dmabuf_fd, &buf.gem_handle) != 0) {
-                ALOGE("drmPrimeFDToHandle(fd=%d) failed: %s", buf.dmabuf_fd, strerror(errno));
-                if (acquire_fence_fd >= 0) close(acquire_fence_fd);
+        std::vector<uint32_t> fb_ids(entries.size(), 0);
+        for (size_t i = 0; i < entries.size(); ++i) {
+            const auto& e = entries[i];
+            if (!e.buf || e.plane_idx >= planes_.size()) {
+                close_all_fences();
                 return false;
             }
-            uint32_t handles[4] = {buf.gem_handle, 0, 0, 0};
-            uint32_t pitches[4] = {buf.byte_stride, 0, 0, 0};
-            uint32_t offsets[4] = {0, 0, 0, 0};
-            // Primary plane scanout: prefer opaque XBGR8888 for RGBA_8888 buffers
-            uint32_t fmt = (buf.drm_fourcc == DRM_FORMAT_ABGR8888) ? DRM_FORMAT_XBGR8888 : buf.drm_fourcc;
-            if (drmModeAddFB2(drm_fd_, buf.width, buf.height, fmt, handles, pitches, offsets, &buf.fb_id, 0) != 0) {
-                // Retry with original fourcc if needed
-                if (drmModeAddFB2(drm_fd_, buf.width, buf.height, buf.drm_fourcc, handles, pitches, offsets, &buf.fb_id, 0) != 0) {
-                    ALOGE("drmModeAddFB2(%ux%u fmt=0x%x pitch=%u) failed: %s",
-                          buf.width, buf.height, fmt, buf.byte_stride, strerror(errno));
-                    if (acquire_fence_fd >= 0) close(acquire_fence_fd);
-                    return false;
-                }
+            bool need_alpha = (e.blend != BlendMode::NONE) && has_alpha_fourcc(e.buf->drm_fourcc);
+            uint32_t fb = ensureFbLocked(*e.buf, need_alpha);
+            if (!fb) {
+                close_all_fences();
+                return false;
             }
+            fb_ids[i] = fb;
         }
 
-        // True zero-stall pipelined 60 FPS atomic KMS presentation:
-        // - On steady-state frames (!need_modeset_), submit DRM_MODE_ATOMIC_NONBLOCK + IN_FENCE_FD
-        //   directly without pre-blocking on prev_out_fence_. Only if the kernel returns -EBUSY
-        //   (previous flip still pending inside the same VBlank), wait briefly on prev_out_fence_
-        //   and RETRY NONBLOCK with IN_FENCE_FD intact so SurfaceFlinger stays at full 60 FPS!
-        // - On modeset wake-up (need_modeset_), stay synchronous + wait acquire_fence + 3 VBlanks before BL ON.
-        int in_fence = -1;
         uint32_t flags = 0;
+        bool use_in_fences = false;
 
         if (need_modeset_) {
             if (prev_out_fence_ >= 0) {
                 close(prev_out_fence_);
                 prev_out_fence_ = -1;
             }
-            if (acquire_fence_fd >= 0) {
-                struct pollfd pfd{acquire_fence_fd, POLLIN, 0};
-                poll(&pfd, 1, 500);
-                close(acquire_fence_fd);
-                acquire_fence_fd = -1;
+            for (auto& e : entries) {
+                if (e.in_fence_fd >= 0) {
+                    struct pollfd pfd{e.in_fence_fd, POLLIN, 0};
+                    poll(&pfd, 1, 500);
+                    close(e.in_fence_fd);
+                    e.in_fence_fd = -1;
+                }
             }
             flags |= DRM_MODE_ATOMIC_ALLOW_MODESET;
         } else {
-            if (acquire_fence_fd >= 0 && prop_plane_in_fence_) {
-                in_fence = acquire_fence_fd;
-                acquire_fence_fd = -1;
-            } else if (acquire_fence_fd >= 0) {
-                struct pollfd pfd{acquire_fence_fd, POLLIN, 0};
-                poll(&pfd, 1, 500);
-                close(acquire_fence_fd);
-                acquire_fence_fd = -1;
+            use_in_fences = true;
+            for (auto& e : entries) {
+                if (e.in_fence_fd >= 0 && !planes_[e.plane_idx].prop_in_fence) {
+                    struct pollfd pfd{e.in_fence_fd, POLLIN, 0};
+                    poll(&pfd, 1, 500);
+                    close(e.in_fence_fd);
+                    e.in_fence_fd = -1;
+                }
             }
             flags |= DRM_MODE_ATOMIC_NONBLOCK;
         }
 
-        uint32_t src_w = std::min(buf.width, width_);
-        uint32_t src_h = std::min(buf.height, height_);
-
-        auto build_req = [&](int32_t* out_fence_ptr, int use_in_fence) -> drmModeAtomicReq* {
-            drmModeAtomicReq* r = drmModeAtomicAlloc();
-            if (!r) return nullptr;
-            if (need_modeset_) {
-                drmModeAtomicAddProperty(r, conn_id_, prop_conn_crtc_id_, crtc_id_);
-                drmModeAtomicAddProperty(r, crtc_id_, prop_crtc_active_, 1);
-                drmModeAtomicAddProperty(r, crtc_id_, prop_crtc_mode_id_, mode_blob_id_);
-            }
-            if (prop_crtc_out_fence_ && out_fence_ptr) {
-                drmModeAtomicAddProperty(r, crtc_id_, prop_crtc_out_fence_,
-                                         reinterpret_cast<uint64_t>(out_fence_ptr));
-            }
-            drmModeAtomicAddProperty(r, plane_id_, prop_plane_fb_id_, buf.fb_id);
-            drmModeAtomicAddProperty(r, plane_id_, prop_plane_crtc_id_, crtc_id_);
-            drmModeAtomicAddProperty(r, plane_id_, prop_plane_src_x_, 0);
-            drmModeAtomicAddProperty(r, plane_id_, prop_plane_src_y_, 0);
-            drmModeAtomicAddProperty(r, plane_id_, prop_plane_src_w_, static_cast<uint64_t>(src_w) << 16);
-            drmModeAtomicAddProperty(r, plane_id_, prop_plane_src_h_, static_cast<uint64_t>(src_h) << 16);
-            drmModeAtomicAddProperty(r, plane_id_, prop_plane_crtc_x_, 0);
-            drmModeAtomicAddProperty(r, plane_id_, prop_plane_crtc_y_, 0);
-            drmModeAtomicAddProperty(r, plane_id_, prop_plane_crtc_w_, width_);
-            drmModeAtomicAddProperty(r, plane_id_, prop_plane_crtc_h_, height_);
-            if (use_in_fence >= 0 && prop_plane_in_fence_) {
-                drmModeAtomicAddProperty(r, plane_id_, prop_plane_in_fence_,
-                                         static_cast<uint64_t>(use_in_fence));
-            }
-            return r;
-        };
-
         int32_t out_fence = -1;
-        drmModeAtomicReq* req = build_req(&out_fence, in_fence);
+        drmModeAtomicReq* req = buildAtomicReqLocked(entries, fb_ids, &out_fence, use_in_fences, need_modeset_);
         if (!req) {
-            if (in_fence >= 0) close(in_fence);
+            close_all_fences();
             return false;
         }
 
         int ret = drmModeAtomicCommit(drm_fd_, req, flags, nullptr);
         if (ret != 0 && errno == EBUSY && (flags & DRM_MODE_ATOMIC_NONBLOCK)) {
-            // Previous flip still pending in this VBlank: pace against prev_out_fence_ and retry NONBLOCK!
             drmModeAtomicFree(req);
             if (prev_out_fence_ >= 0) {
                 struct pollfd pfd{prev_out_fence_, POLLIN, 0};
@@ -533,40 +634,39 @@ class DrmDisplay {
                 prev_out_fence_ = -1;
             }
             out_fence = -1;
-            req = build_req(&out_fence, in_fence);
+            req = buildAtomicReqLocked(entries, fb_ids, &out_fence, use_in_fences, false);
             if (req) {
                 ret = drmModeAtomicCommit(drm_fd_, req, flags, nullptr);
             }
         }
-        if (ret != 0 && ((flags & DRM_MODE_ATOMIC_NONBLOCK) || in_fence >= 0)) {
-            // Last-resort synchronous fallback if kernel rejected NONBLOCK or IN_FENCE_FD
+        if (ret != 0 && ((flags & DRM_MODE_ATOMIC_NONBLOCK) || use_in_fences)) {
             if (req) drmModeAtomicFree(req);
-            if (in_fence >= 0) {
-                struct pollfd pfd{in_fence, POLLIN, 0};
-                poll(&pfd, 1, 200);
-                close(in_fence);
-                in_fence = -1;
+            for (auto& e : entries) {
+                if (e.in_fence_fd >= 0) {
+                    struct pollfd pfd{e.in_fence_fd, POLLIN, 0};
+                    poll(&pfd, 1, 200);
+                    close(e.in_fence_fd);
+                    e.in_fence_fd = -1;
+                }
             }
             flags &= ~static_cast<uint32_t>(DRM_MODE_ATOMIC_NONBLOCK);
             out_fence = -1;
-            req = build_req(&out_fence, -1);
+            req = buildAtomicReqLocked(entries, fb_ids, &out_fence, false, need_modeset_);
             if (req) {
                 ret = drmModeAtomicCommit(drm_fd_, req, flags, nullptr);
             }
         }
         if (req) drmModeAtomicFree(req);
-        if (in_fence >= 0) close(in_fence);
+        close_all_fences();
 
         if (ret != 0) {
-            ALOGE("drmModeAtomicCommit(fb=%u flags=0x%x) failed: %s", buf.fb_id, flags, strerror(errno));
+            ALOGE("drmModeAtomicCommit(planes=%zu flags=0x%x) failed: %s", entries.size(), flags, strerror(errno));
             if (out_fence >= 0) close(out_fence);
             return false;
         }
 
         if (need_modeset_) {
             need_modeset_ = false;
-            // Wait 1 VBlank (~16.7ms) after synchronous modeset so the first clean frame
-            // is latched before turning on backlight (cuts wake latency by 33ms vs 3 VBlanks!).
             drmVBlank vbl{};
             vbl.request.type = static_cast<drmVBlankSeqType>(
                 DRM_VBLANK_RELATIVE | (crtc_index_ == 1 ? DRM_VBLANK_SECONDARY : 0));
@@ -575,8 +675,9 @@ class DrmDisplay {
             float bl = (last_brightness_ > 0.0f) ? last_brightness_ : 0.85f;
             setBrightnessLocked(bl, /*allow_during_modeset=*/true);
             ALOGI("DRM atomic modeset succeeded! (%ux%u@60Hz fb=%u bl=%.2f)",
-                  width_, height_, buf.fb_id, bl);
+                  width_, height_, fb_ids[0], bl);
         }
+
         frame_count_++;
         if (prev_out_fence_ >= 0) {
             close(prev_out_fence_);
@@ -593,6 +694,35 @@ class DrmDisplay {
         return true;
     }
 
+    bool presentClientTargetOnly(int32_t slot, int acquire_fence_fd, int* out_present_fence_fd) {
+        CachedBuffer* buf = getClientTargetBuffer(slot);
+        if (!buf) {
+            if (acquire_fence_fd >= 0) close(acquire_fence_fd);
+            if (out_present_fence_fd) *out_present_fence_fd = -1;
+            return false;
+        }
+        uint32_t sw = std::min(buf->width, width_);
+        uint32_t sh = std::min(buf->height, height_);
+        PlaneCommitEntry e{};
+        e.plane_idx = 0;
+        e.layer_id = -1;
+        e.buf = buf;
+        e.in_fence_fd = acquire_fence_fd;
+        e.zpos = 0;
+        e.alpha = 1.0f;
+        e.blend = BlendMode::NONE;
+        e.src_x_fp16 = 0;
+        e.src_y_fp16 = 0;
+        e.src_w_fp16 = sw << 16;
+        e.src_h_fp16 = sh << 16;
+        e.crtc_x = 0;
+        e.crtc_y = 0;
+        e.crtc_w = width_;
+        e.crtc_h = height_;
+        std::vector<PlaneCommitEntry> plan{e};
+        return presentPlan(plan, out_present_fence_fd);
+    }
+
     int64_t waitVBlank() {
         if (drm_fd_ >= 0 && power_on_ && !need_modeset_) {
             drmVBlank vbl{};
@@ -600,7 +730,6 @@ class DrmDisplay {
                 DRM_VBLANK_RELATIVE | (crtc_index_ == 1 ? DRM_VBLANK_SECONDARY : 0));
             vbl.request.sequence = 1;
             if (drmWaitVBlank(drm_fd_, &vbl) == 0) {
-                // Always return CLOCK_MONOTONIC aligned timestamp matching Android FrameTimeline!
                 return now_monotonic_ns();
             }
         }
@@ -612,10 +741,170 @@ class DrmDisplay {
     uint32_t width() const { return width_; }
     uint32_t height() const { return height_; }
     int32_t vsyncPeriodNs() const { return vsync_period_ns_; }
+    size_t planeCount() const { return planes_.size(); }
+    const DrmPlaneInfo& planeInfo(size_t idx) const { return planes_[idx]; }
+    bool needsModeset() {
+        std::lock_guard<std::mutex> lk(mutex_);
+        return need_modeset_ || !power_on_;
+    }
 
   private:
-    void freeSlotLocked(CachedBuffer& b) {
-        if (b.fb_id && drm_fd_ >= 0) drmModeRmFB(drm_fd_, b.fb_id);
+    bool importHandleLocked(CachedBuffer& entry, const NativeHandle& nh, bool allow_fallback_dims) {
+        if (nh.fds.empty() || nh.ints.size() < static_cast<size_t>(PCHM30_NUM_INTS)) {
+            return false;
+        }
+        int src_fd = nh.fds[0].get();
+        if (src_fd < 0) return false;
+
+        pchm30_handle_t hdr{};
+        memcpy(&hdr.magic_gmsm, nh.ints.data(), PCHM30_NUM_INTS * sizeof(int32_t));
+        uint64_t bid = pchm30_u64(hdr.buffer_id_lo, hdr.buffer_id_hi);
+
+        if (hdr.pchm30_magic == PCHM30_HANDLE_MAGIC && entry.dmabuf_fd >= 0 &&
+            entry.buffer_id == bid && bid != 0) {
+            return true;
+        }
+        if (hdr.pchm30_magic != PCHM30_HANDLE_MAGIC && !allow_fallback_dims) {
+            return false;
+        }
+
+        freeBufferLocked(entry);
+
+        int dup_fd = fcntl(src_fd, F_DUPFD_CLOEXEC, 0);
+        if (dup_fd < 0) return false;
+
+        entry.dmabuf_fd = dup_fd;
+        if (hdr.pchm30_magic == PCHM30_HANDLE_MAGIC) {
+            entry.buffer_id = bid;
+            entry.width = hdr.width;
+            entry.height = hdr.height;
+            entry.byte_stride = hdr.byte_stride;
+            entry.drm_fourcc = hdr.drm_fourcc;
+            entry.num_planes = std::clamp<uint32_t>(hdr.num_planes, 1U, 3U);
+            for (uint32_t p = 0; p < 3; ++p) {
+                entry.plane_offset[p] = hdr.plane_offset[p];
+                entry.plane_stride[p] = hdr.plane_stride[p];
+            }
+            if (entry.plane_stride[0] == 0) entry.plane_stride[0] = entry.byte_stride;
+        } else {
+            entry.buffer_id = 0;
+            entry.width = width_;
+            entry.height = height_;
+            entry.byte_stride = pchm30_align_up(width_, 64) * 4;
+            entry.drm_fourcc = DRM_FORMAT_XBGR8888;
+            entry.num_planes = 1;
+            entry.plane_offset[0] = 0;
+            entry.plane_stride[0] = entry.byte_stride;
+        }
+        return true;
+    }
+
+    uint32_t ensureFbLocked(CachedBuffer& buf, bool need_alpha) {
+        if (buf.dmabuf_fd < 0) return 0;
+        uint32_t& target_fb = need_alpha ? buf.fb_id_alpha : buf.fb_id_opaque;
+        if (target_fb != 0) return target_fb;
+
+        if (buf.gem_handle == 0) {
+            if (drmPrimeFDToHandle(drm_fd_, buf.dmabuf_fd, &buf.gem_handle) != 0) {
+                ALOGE("drmPrimeFDToHandle(fd=%d) failed: %s", buf.dmabuf_fd, strerror(errno));
+                return 0;
+            }
+        }
+
+        uint32_t handles[4] = {0, 0, 0, 0};
+        uint32_t pitches[4] = {0, 0, 0, 0};
+        uint32_t offsets[4] = {0, 0, 0, 0};
+        uint32_t np = std::clamp<uint32_t>(buf.num_planes, 1U, 3U);
+        for (uint32_t i = 0; i < np; ++i) {
+            handles[i] = buf.gem_handle;
+            pitches[i] = (buf.plane_stride[i] != 0) ? buf.plane_stride[i] : buf.byte_stride;
+            offsets[i] = buf.plane_offset[i];
+        }
+
+        uint32_t fmt = need_alpha ? buf.drm_fourcc : opaque_fourcc_for(buf.drm_fourcc);
+        if (drmModeAddFB2(drm_fd_, buf.width, buf.height, fmt, handles, pitches, offsets, &target_fb, 0) != 0) {
+            if (fmt != buf.drm_fourcc &&
+                drmModeAddFB2(drm_fd_, buf.width, buf.height, buf.drm_fourcc, handles, pitches, offsets, &target_fb, 0) == 0) {
+                return target_fb;
+            }
+            return 0;
+        }
+        return target_fb;
+    }
+
+    drmModeAtomicReq* buildAtomicReqLocked(const std::vector<PlaneCommitEntry>& entries,
+                                           const std::vector<uint32_t>& fb_ids,
+                                           int32_t* out_fence_ptr,
+                                           bool include_in_fences,
+                                           bool for_modeset) {
+        drmModeAtomicReq* r = drmModeAtomicAlloc();
+        if (!r) return nullptr;
+
+        if (for_modeset) {
+            drmModeAtomicAddProperty(r, conn_id_, prop_conn_crtc_id_, crtc_id_);
+            drmModeAtomicAddProperty(r, crtc_id_, prop_crtc_active_, 1);
+            drmModeAtomicAddProperty(r, crtc_id_, prop_crtc_mode_id_, mode_blob_id_);
+        }
+        if (prop_crtc_out_fence_ && out_fence_ptr) {
+            drmModeAtomicAddProperty(r, crtc_id_, prop_crtc_out_fence_,
+                                     reinterpret_cast<uint64_t>(out_fence_ptr));
+        }
+
+        std::vector<bool> plane_used(planes_.size(), false);
+        for (size_t i = 0; i < entries.size(); ++i) {
+            const auto& e = entries[i];
+            const auto& p = planes_[e.plane_idx];
+            plane_used[e.plane_idx] = true;
+
+            drmModeAtomicAddProperty(r, p.plane_id, p.prop_fb_id, fb_ids[i]);
+            drmModeAtomicAddProperty(r, p.plane_id, p.prop_crtc_id, crtc_id_);
+            drmModeAtomicAddProperty(r, p.plane_id, p.prop_src_x, e.src_x_fp16);
+            drmModeAtomicAddProperty(r, p.plane_id, p.prop_src_y, e.src_y_fp16);
+            drmModeAtomicAddProperty(r, p.plane_id, p.prop_src_w, e.src_w_fp16);
+            drmModeAtomicAddProperty(r, p.plane_id, p.prop_src_h, e.src_h_fp16);
+            drmModeAtomicAddProperty(r, p.plane_id, p.prop_crtc_x, static_cast<uint64_t>(e.crtc_x));
+            drmModeAtomicAddProperty(r, p.plane_id, p.prop_crtc_y, static_cast<uint64_t>(e.crtc_y));
+            drmModeAtomicAddProperty(r, p.plane_id, p.prop_crtc_w, e.crtc_w);
+            drmModeAtomicAddProperty(r, p.plane_id, p.prop_crtc_h, e.crtc_h);
+            if (p.prop_zpos) {
+                drmModeAtomicAddProperty(r, p.plane_id, p.prop_zpos, e.zpos);
+            }
+            if (p.prop_alpha) {
+                uint64_t a16 = static_cast<uint64_t>(
+                    std::clamp<long>(lround(static_cast<double>(e.alpha) * 65535.0), 0L, 65535L));
+                drmModeAtomicAddProperty(r, p.plane_id, p.prop_alpha, a16);
+            }
+            if (p.prop_blend_mode) {
+                uint64_t bval = p.blend_none_val;
+                if (e.blend == BlendMode::PREMULTIPLIED && p.has_blend_premult) {
+                    bval = p.blend_premult_val;
+                } else if (e.blend == BlendMode::COVERAGE && p.has_blend_coverage) {
+                    bval = p.blend_coverage_val;
+                } else if (p.has_blend_none) {
+                    bval = p.blend_none_val;
+                }
+                drmModeAtomicAddProperty(r, p.plane_id, p.prop_blend_mode, bval);
+            }
+            if (include_in_fences && e.in_fence_fd >= 0 && p.prop_in_fence) {
+                drmModeAtomicAddProperty(r, p.plane_id, p.prop_in_fence,
+                                         static_cast<uint64_t>(e.in_fence_fd));
+            }
+        }
+
+        // Disable all unused planes cleanly in the same atomic commit
+        for (size_t pi = 0; pi < planes_.size(); ++pi) {
+            if (!plane_used[pi]) {
+                const auto& p = planes_[pi];
+                drmModeAtomicAddProperty(r, p.plane_id, p.prop_fb_id, 0);
+                drmModeAtomicAddProperty(r, p.plane_id, p.prop_crtc_id, 0);
+            }
+        }
+        return r;
+    }
+
+    void freeBufferLocked(CachedBuffer& b) {
+        if (b.fb_id_opaque && drm_fd_ >= 0) drmModeRmFB(drm_fd_, b.fb_id_opaque);
+        if (b.fb_id_alpha && drm_fd_ >= 0) drmModeRmFB(drm_fd_, b.fb_id_alpha);
         if (b.gem_handle && drm_fd_ >= 0) {
             struct drm_gem_close gc{};
             gc.handle = b.gem_handle;
@@ -625,17 +914,17 @@ class DrmDisplay {
         b = CachedBuffer{};
     }
 
-    void clearSlots() {
+    void clearClientSlots() {
         std::lock_guard<std::mutex> lk(mutex_);
-        for (auto& kv : slots_) freeSlotLocked(kv.second);
-        slots_.clear();
+        for (auto& kv : client_slots_) freeBufferLocked(kv.second);
+        client_slots_.clear();
     }
 
     int drm_fd_ = -1;
     uint32_t conn_id_ = 0;
     uint32_t crtc_id_ = 0;
     uint32_t crtc_index_ = 0;
-    uint32_t plane_id_ = 0;
+    std::vector<DrmPlaneInfo> planes_;
     uint32_t mode_blob_id_ = 0;
     drmModeModeInfo mode_{};
     uint32_t width_ = 720;
@@ -646,17 +935,6 @@ class DrmDisplay {
     uint32_t prop_crtc_active_ = 0;
     uint32_t prop_crtc_mode_id_ = 0;
     uint32_t prop_crtc_out_fence_ = 0;
-    uint32_t prop_plane_fb_id_ = 0;
-    uint32_t prop_plane_crtc_id_ = 0;
-    uint32_t prop_plane_src_x_ = 0;
-    uint32_t prop_plane_src_y_ = 0;
-    uint32_t prop_plane_src_w_ = 0;
-    uint32_t prop_plane_src_h_ = 0;
-    uint32_t prop_plane_crtc_x_ = 0;
-    uint32_t prop_plane_crtc_y_ = 0;
-    uint32_t prop_plane_crtc_w_ = 0;
-    uint32_t prop_plane_crtc_h_ = 0;
-    uint32_t prop_plane_in_fence_ = 0;
 
     std::string backlight_path_;
     int max_brightness_ = 2047;
@@ -668,7 +946,40 @@ class DrmDisplay {
     uint64_t frame_count_ = 0;
 
     std::mutex mutex_;
-    std::unordered_map<int32_t, CachedBuffer> slots_;
+    std::unordered_map<int32_t, CachedBuffer> client_slots_;
+};
+
+struct LayerState {
+    int64_t id = 0;
+    Composition requested_comp = Composition::INVALID;
+    Composition sf_known_comp = Composition::INVALID;
+    Composition validated_comp = Composition::CLIENT;
+
+    int32_t active_slot = -1;
+    bool has_buffer = false;
+    std::unordered_map<int32_t, CachedBuffer> buffer_slots;
+    int acquire_fence = -1;
+
+    int32_t z_order = 0;
+    float plane_alpha = 1.0f;
+    BlendMode blend_mode = BlendMode::PREMULTIPLIED;
+    Transform transform = Transform::NONE;
+    Rect display_frame{0, 0, 0, 0};
+    FRect source_crop{0.0f, 0.0f, 0.0f, 0.0f};
+    bool has_color_transform = false;
+    bool has_sideband = false;
+};
+
+struct ValidatedPlan {
+    enum class Mode { CLIENT_ONLY, HYBRID, FULL_DEVICE };
+    Mode mode = Mode::CLIENT_ONLY;
+    bool use_client_target = true;
+    struct Entry {
+        size_t plane_idx = 0;
+        int64_t layer_id = -1;  // -1 means ClientTarget
+        uint32_t zpos = 0;
+    };
+    std::vector<Entry> entries;
 };
 
 class Pchm30ComposerClient : public BnComposerClient {
@@ -676,15 +987,29 @@ class Pchm30ComposerClient : public BnComposerClient {
     explicit Pchm30ComposerClient(std::shared_ptr<DrmDisplay> disp) : disp_(std::move(disp)) {}
 
     ~Pchm30ComposerClient() override {
-        stop_vsync_ = true;
+        {
+            std::lock_guard<std::mutex> lk(vsync_cv_mutex_);
+            stop_vsync_ = true;
+        }
+        vsync_cv_.notify_all();
         if (vsync_thread_.joinable()) vsync_thread_.join();
+
+        std::lock_guard<std::mutex> lk(state_mutex_);
+        for (auto& kv : layers_) destroyLayerResourcesLocked(kv.second);
+        layers_.clear();
+        if (active_client_acquire_fence_ >= 0) {
+            close(active_client_acquire_fence_);
+            active_client_acquire_fence_ = -1;
+        }
     }
 
     ScopedAStatus createLayer(int64_t display, int32_t /*bufferSlotCount*/, int64_t* out) override {
         if (display != kPrimaryDisplayId) return make_hwc_error(EX_BAD_DISPLAY, "bad display");
         std::lock_guard<std::mutex> lk(state_mutex_);
         int64_t id = next_layer_id_++;
-        layers_[id] = Composition::INVALID;
+        LayerState st{};
+        st.id = id;
+        layers_.emplace(id, std::move(st));
         *out = id;
         return ScopedAStatus::ok();
     }
@@ -696,7 +1021,11 @@ class Pchm30ComposerClient : public BnComposerClient {
     ScopedAStatus destroyLayer(int64_t display, int64_t layer) override {
         if (display != kPrimaryDisplayId) return make_hwc_error(EX_BAD_DISPLAY, "bad display");
         std::lock_guard<std::mutex> lk(state_mutex_);
-        layers_.erase(layer);
+        auto it = layers_.find(layer);
+        if (it != layers_.end()) {
+            destroyLayerResourcesLocked(it->second);
+            layers_.erase(it);
+        }
         return ScopedAStatus::ok();
     }
 
@@ -717,15 +1046,95 @@ class Pchm30ComposerClient : public BnComposerClient {
 
             {
                 std::lock_guard<std::mutex> lk(state_mutex_);
+                if (cmd.colorTransformMatrix.has_value()) {
+                    display_color_transform_identity_ = is_identity_matrix(*cmd.colorTransformMatrix);
+                }
+
                 for (const auto& lc : cmd.layers) {
                     if (lc.layerLifecycleBatchCommandType == LayerLifecycleBatchCommandType::CREATE) {
-                        layers_[lc.layer] = Composition::INVALID;
+                        auto it = layers_.find(lc.layer);
+                        if (it == layers_.end()) {
+                            LayerState st{};
+                            st.id = lc.layer;
+                            layers_.emplace(lc.layer, std::move(st));
+                        }
                     } else if (lc.layerLifecycleBatchCommandType == LayerLifecycleBatchCommandType::DESTROY) {
-                        layers_.erase(lc.layer);
+                        auto it = layers_.find(lc.layer);
+                        if (it != layers_.end()) {
+                            destroyLayerResourcesLocked(it->second);
+                            layers_.erase(it);
+                        }
                         continue;
                     }
+
+                    auto it = layers_.find(lc.layer);
+                    if (it == layers_.end()) {
+                        LayerState st{};
+                        st.id = lc.layer;
+                        it = layers_.emplace(lc.layer, std::move(st)).first;
+                    }
+                    LayerState& L = it->second;
+
+                    if (lc.bufferSlotsToClear.has_value()) {
+                        for (int32_t slot : *lc.bufferSlotsToClear) {
+                            auto bit = L.buffer_slots.find(slot);
+                            if (bit != L.buffer_slots.end()) {
+                                disp_->freeBuffer(bit->second);
+                                L.buffer_slots.erase(bit);
+                            }
+                            if (L.active_slot == slot) {
+                                L.active_slot = -1;
+                                L.has_buffer = false;
+                            }
+                        }
+                    }
+
                     if (lc.composition.has_value()) {
-                        layers_[lc.layer] = lc.composition->composition;
+                        L.requested_comp = lc.composition->composition;
+                        L.sf_known_comp = lc.composition->composition;
+                    }
+                    if (lc.z.has_value()) {
+                        L.z_order = lc.z->z;
+                    }
+                    if (lc.planeAlpha.has_value()) {
+                        L.plane_alpha = lc.planeAlpha->alpha;
+                    }
+                    if (lc.blendMode.has_value()) {
+                        L.blend_mode = lc.blendMode->blendMode;
+                    }
+                    if (lc.transform.has_value()) {
+                        L.transform = lc.transform->transform;
+                    }
+                    if (lc.displayFrame.has_value()) {
+                        L.display_frame = *lc.displayFrame;
+                    }
+                    if (lc.sourceCrop.has_value()) {
+                        L.source_crop = *lc.sourceCrop;
+                    }
+                    if (lc.colorTransform.has_value()) {
+                        L.has_color_transform = !is_identity_matrix(*lc.colorTransform);
+                    }
+                    if (lc.sidebandStream.has_value()) {
+                        L.has_sideband = true;
+                    }
+                    if (lc.buffer.has_value()) {
+                        const auto& b = *lc.buffer;
+                        L.active_slot = b.slot;
+                        if (b.handle.has_value()) {
+                            bool ok = disp_->importHandle(L.buffer_slots[b.slot], *b.handle,
+                                                          /*allow_fallback_dims=*/false);
+                            L.has_buffer = ok;
+                        } else {
+                            auto bit = L.buffer_slots.find(b.slot);
+                            L.has_buffer = (bit != L.buffer_slots.end() && bit->second.dmabuf_fd >= 0);
+                        }
+                        if (L.acquire_fence >= 0) {
+                            close(L.acquire_fence);
+                            L.acquire_fence = -1;
+                        }
+                        if (b.fence.get() >= 0) {
+                            L.acquire_fence = fcntl(b.fence.get(), F_DUPFD_CLOEXEC, 0);
+                        }
                     }
                 }
             }
@@ -740,28 +1149,17 @@ class Pchm30ComposerClient : public BnComposerClient {
                 if (ct.buffer.handle.has_value()) {
                     disp_->updateClientTargetSlot(ct.buffer.slot, *ct.buffer.handle);
                 }
-                if (active_acquire_fence_ >= 0) {
-                    close(active_acquire_fence_);
-                    active_acquire_fence_ = -1;
+                if (active_client_acquire_fence_ >= 0) {
+                    close(active_client_acquire_fence_);
+                    active_client_acquire_fence_ = -1;
                 }
                 if (ct.buffer.fence.get() >= 0) {
-                    active_acquire_fence_ = fcntl(ct.buffer.fence.get(), F_DUPFD_CLOEXEC, 0);
+                    active_client_acquire_fence_ = fcntl(ct.buffer.fence.get(), F_DUPFD_CLOEXEC, 0);
                 }
             }
 
-            auto collect_changes = [&]() -> std::vector<ChangedCompositionLayer> {
-                std::lock_guard<std::mutex> lk(state_mutex_);
-                std::vector<ChangedCompositionLayer> changes;
-                for (const auto& kv : layers_) {
-                    if (kv.second != Composition::CLIENT) {
-                        changes.push_back(ChangedCompositionLayer{kv.first, Composition::CLIENT});
-                    }
-                }
-                return changes;
-            };
-
             if (cmd.validateDisplay) {
-                auto changes = collect_changes();
+                auto changes = computeValidationLocked();
                 if (!changes.empty()) {
                     ChangedCompositionTypes cct{kPrimaryDisplayId, std::move(changes)};
                     results->push_back(
@@ -771,11 +1169,13 @@ class Pchm30ComposerClient : public BnComposerClient {
 
             if (cmd.acceptDisplayChanges) {
                 std::lock_guard<std::mutex> lk(state_mutex_);
-                for (auto& kv : layers_) kv.second = Composition::CLIENT;
+                for (auto& kv : layers_) {
+                    kv.second.sf_known_comp = kv.second.validated_comp;
+                }
             }
 
             if (cmd.presentOrValidateDisplay) {
-                auto changes = collect_changes();
+                auto changes = computeValidationLocked();
                 if (!changes.empty()) {
                     ChangedCompositionTypes cct{kPrimaryDisplayId, std::move(changes)};
                     results->push_back(
@@ -784,29 +1184,13 @@ class Pchm30ComposerClient : public BnComposerClient {
                     results->push_back(
                         CommandResultPayload::make<CommandResultPayload::presentOrValidateResult>(pov));
                 } else {
-                    int pfence = -1;
-                    int afence = active_acquire_fence_;
-                    active_acquire_fence_ = -1;
-                    disp_->presentSlot(active_client_slot_, afence, &pfence);
                     PresentOrValidate pov{kPrimaryDisplayId, PresentOrValidate::Result::Presented};
                     results->push_back(
                         CommandResultPayload::make<CommandResultPayload::presentOrValidateResult>(pov));
-                    PresentFence pf{};
-                    pf.display = kPrimaryDisplayId;
-                    pf.fence = ScopedFileDescriptor(pfence);
-                    results->push_back(
-                        CommandResultPayload::make<CommandResultPayload::presentFence>(std::move(pf)));
+                    presentValidatedPlan(results);
                 }
             } else if (cmd.presentDisplay) {
-                int pfence = -1;
-                int afence = active_acquire_fence_;
-                active_acquire_fence_ = -1;
-                disp_->presentSlot(active_client_slot_, afence, &pfence);
-                PresentFence pf{};
-                pf.display = kPrimaryDisplayId;
-                pf.fence = ScopedFileDescriptor(pfence);
-                results->push_back(
-                    CommandResultPayload::make<CommandResultPayload::presentFence>(std::move(pf)));
+                presentValidatedPlan(results);
             }
         }
         return ScopedAStatus::ok();
@@ -903,10 +1287,9 @@ class Pchm30ComposerClient : public BnComposerClient {
         return make_hwc_error(EX_UNSUPPORTED, "unsupported");
     }
 
-    ScopedAStatus getDisplayPhysicalOrientation(int64_t display,
-                                                ::aidl::android::hardware::graphics::common::Transform* out) override {
+    ScopedAStatus getDisplayPhysicalOrientation(int64_t display, Transform* out) override {
         if (display != kPrimaryDisplayId) return make_hwc_error(EX_BAD_DISPLAY, "bad display");
-        *out = ::aidl::android::hardware::graphics::common::Transform::NONE;
+        *out = Transform::NONE;
         return ScopedAStatus::ok();
     }
 
@@ -1013,6 +1396,10 @@ class Pchm30ComposerClient : public BnComposerClient {
         if (display != kPrimaryDisplayId) return make_hwc_error(EX_BAD_DISPLAY, "bad display");
         bool on = (mode != PowerMode::OFF);
         disp_->setPower(on);
+        if (!on) {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            prev_device_layer_ids_.clear();
+        }
         return ScopedAStatus::ok();
     }
     ScopedAStatus setReadbackBuffer(int64_t, const NativeHandle&, const ScopedFileDescriptor&) override {
@@ -1020,7 +1407,11 @@ class Pchm30ComposerClient : public BnComposerClient {
     }
     ScopedAStatus setVsyncEnabled(int64_t display, bool enabled) override {
         if (display != kPrimaryDisplayId) return make_hwc_error(EX_BAD_DISPLAY, "bad display");
-        vsync_enabled_ = enabled;
+        {
+            std::lock_guard<std::mutex> lk(vsync_cv_mutex_);
+            vsync_enabled_ = enabled;
+        }
+        vsync_cv_.notify_one();
         return ScopedAStatus::ok();
     }
     ScopedAStatus setIdleTimerEnabled(int64_t, int32_t) override {
@@ -1057,12 +1448,392 @@ class Pchm30ComposerClient : public BnComposerClient {
     }
 
   private:
+    void destroyLayerResourcesLocked(LayerState& L) {
+        if (L.acquire_fence >= 0) {
+            close(L.acquire_fence);
+            L.acquire_fence = -1;
+        }
+        for (auto& kv : L.buffer_slots) {
+            disp_->freeBuffer(kv.second);
+        }
+        L.buffer_slots.clear();
+    }
+
+    CachedBuffer* getLayerBufferLocked(LayerState& L) {
+        if (!L.has_buffer || L.active_slot < 0) return nullptr;
+        auto it = L.buffer_slots.find(L.active_slot);
+        if (it == L.buffer_slots.end() || it->second.dmabuf_fd < 0) return nullptr;
+        return &it->second;
+    }
+
+    bool layerNeedsVigLocked(LayerState& L) {
+        CachedBuffer* buf = getLayerBufferLocked(L);
+        if (!buf) return false;
+        if (is_yuv_fourcc(buf->drm_fourcc)) return true;
+        int32_t dw = L.display_frame.right - L.display_frame.left;
+        int32_t dh = L.display_frame.bottom - L.display_frame.top;
+        float sw = L.source_crop.right - L.source_crop.left;
+        float sh = L.source_crop.bottom - L.source_crop.top;
+        return (std::fabs(sw - static_cast<float>(dw)) > 0.5f ||
+                std::fabs(sh - static_cast<float>(dh)) > 0.5f);
+    }
+
+    bool isLayerEligibleForPlaneLocked(LayerState& L, size_t plane_idx, bool is_bottom_plane) {
+        if (L.requested_comp != Composition::DEVICE) return false;
+        if (L.transform != Transform::NONE) return false;
+        if (L.has_color_transform || L.has_sideband) return false;
+        if (L.plane_alpha <= 0.001f || L.plane_alpha > 1.001f) return false;
+
+        CachedBuffer* buf = getLayerBufferLocked(L);
+        if (!buf || buf->width == 0 || buf->height == 0) return false;
+
+        int32_t dw = L.display_frame.right - L.display_frame.left;
+        int32_t dh = L.display_frame.bottom - L.display_frame.top;
+        if (dw <= 0 || dh <= 0) return false;
+        if (L.display_frame.left < 0 || L.display_frame.top < 0 ||
+            L.display_frame.right > static_cast<int32_t>(disp_->width()) ||
+            L.display_frame.bottom > static_cast<int32_t>(disp_->height())) {
+            return false;
+        }
+
+        float sw = L.source_crop.right - L.source_crop.left;
+        float sh = L.source_crop.bottom - L.source_crop.top;
+        if (sw < 1.0f || sh < 1.0f) return false;
+        if (L.source_crop.left < 0.0f || L.source_crop.top < 0.0f ||
+            L.source_crop.right > static_cast<float>(buf->width) + 0.5f ||
+            L.source_crop.bottom > static_cast<float>(buf->height) + 0.5f) {
+            return false;
+        }
+
+        const auto& pinfo = disp_->planeInfo(plane_idx);
+        bool scaled = (std::fabs(sw - static_cast<float>(dw)) > 0.5f ||
+                       std::fabs(sh - static_cast<float>(dh)) > 0.5f);
+        if (scaled && !pinfo.is_vig) return false;
+
+        bool need_alpha = (L.blend_mode != BlendMode::NONE) && has_alpha_fourcc(buf->drm_fourcc);
+        uint32_t req_fmt = need_alpha ? buf->drm_fourcc : opaque_fourcc_for(buf->drm_fourcc);
+        if (is_yuv_fourcc(req_fmt)) {
+            if (!pinfo.is_vig || buf->num_planes < 2) return false;
+        }
+        if (!pinfo.supportsFormat(req_fmt)) return false;
+
+        if (!is_bottom_plane) {
+            if (L.blend_mode == BlendMode::PREMULTIPLIED && !pinfo.has_blend_premult) return false;
+            if (L.blend_mode == BlendMode::COVERAGE && !pinfo.has_blend_coverage) return false;
+        } else {
+            if (L.blend_mode != BlendMode::NONE && L.blend_mode != BlendMode::PREMULTIPLIED &&
+                L.blend_mode != BlendMode::COVERAGE) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool fillPlaneEntryLocked(LayerState& L, size_t plane_idx, uint32_t zpos, PlaneCommitEntry& out,
+                              bool take_fence) {
+        CachedBuffer* buf = getLayerBufferLocked(L);
+        if (!buf) return false;
+        out.plane_idx = plane_idx;
+        out.layer_id = L.id;
+        out.buf = buf;
+        out.in_fence_fd = -1;
+        if (take_fence && L.acquire_fence >= 0) {
+            out.in_fence_fd = L.acquire_fence;
+            L.acquire_fence = -1;
+        }
+        out.zpos = zpos;
+        out.alpha = std::clamp(L.plane_alpha, 0.0f, 1.0f);
+        out.blend = L.blend_mode;
+        out.src_x_fp16 = static_cast<uint32_t>(std::max(0.0f, L.source_crop.left) * 65536.0f);
+        out.src_y_fp16 = static_cast<uint32_t>(std::max(0.0f, L.source_crop.top) * 65536.0f);
+        out.src_w_fp16 = static_cast<uint32_t>(std::max(1.0f, L.source_crop.right - L.source_crop.left) * 65536.0f);
+        out.src_h_fp16 = static_cast<uint32_t>(std::max(1.0f, L.source_crop.bottom - L.source_crop.top) * 65536.0f);
+        out.crtc_x = L.display_frame.left;
+        out.crtc_y = L.display_frame.top;
+        out.crtc_w = static_cast<uint32_t>(L.display_frame.right - L.display_frame.left);
+        out.crtc_h = static_cast<uint32_t>(L.display_frame.bottom - L.display_frame.top);
+        return true;
+    }
+
+    std::vector<ChangedCompositionLayer> computeValidationLocked() {
+        std::lock_guard<std::mutex> lk(state_mutex_);
+
+        // Collect all layers sorted ascending by (z_order, layer_id)
+        std::vector<LayerState*> sorted;
+        sorted.reserve(layers_.size());
+        for (auto& kv : layers_) {
+            kv.second.validated_comp = Composition::CLIENT;
+            sorted.push_back(&kv.second);
+        }
+        std::sort(sorted.begin(), sorted.end(), [](const LayerState* a, const LayerState* b) {
+            if (a->z_order != b->z_order) return a->z_order < b->z_order;
+            return a->id < b->id;
+        });
+
+        ValidatedPlan plan{};
+        plan.mode = ValidatedPlan::Mode::CLIENT_ONLY;
+        plan.use_client_target = true;
+
+        const size_t nplanes = disp_->planeCount();
+        bool can_hw_overlay = display_color_transform_identity_ && !disp_->needsModeset() &&
+                              nplanes >= 2 && !sorted.empty();
+
+        // Strategy 1: FULL HARDWARE OVERLAY (1..3 layers -> 0 CLIENT layers -> ZERO GPU RenderEngine!)
+        if (can_hw_overlay && sorted.size() <= nplanes) {
+            // Find if at most 1 layer needs VIG (scaled or YUV); assign it to plane 0 (VIG)
+            int vig_layer_idx = -1;
+            int vig_count = 0;
+            for (size_t i = 0; i < sorted.size(); ++i) {
+                if (layerNeedsVigLocked(*sorted[i])) {
+                    vig_layer_idx = static_cast<int>(i);
+                    vig_count++;
+                }
+            }
+
+            if (vig_count <= 1) {
+                std::vector<size_t> assigned_plane(sorted.size(), 0);
+                if (vig_count == 1) {
+                    assigned_plane[static_cast<size_t>(vig_layer_idx)] = 0;
+                    size_t next_dma = 1;
+                    for (size_t i = 0; i < sorted.size(); ++i) {
+                        if (static_cast<int>(i) == vig_layer_idx) continue;
+                        assigned_plane[i] = next_dma++;
+                    }
+                } else {
+                    for (size_t i = 0; i < sorted.size(); ++i) {
+                        assigned_plane[i] = i;
+                    }
+                }
+
+                bool all_ok = true;
+                std::vector<PlaneCommitEntry> test_entries;
+                test_entries.reserve(sorted.size());
+                for (size_t i = 0; i < sorted.size(); ++i) {
+                    if (!isLayerEligibleForPlaneLocked(*sorted[i], assigned_plane[i], i == 0)) {
+                        all_ok = false;
+                        break;
+                    }
+                    PlaneCommitEntry pe{};
+                    if (!fillPlaneEntryLocked(*sorted[i], assigned_plane[i], static_cast<uint32_t>(i),
+                                              pe, /*take_fence=*/false)) {
+                        all_ok = false;
+                        break;
+                    }
+                    test_entries.push_back(pe);
+                }
+
+                if (all_ok && disp_->testAtomicPlan(test_entries)) {
+                    plan.mode = ValidatedPlan::Mode::FULL_DEVICE;
+                    plan.use_client_target = false;
+                    for (size_t i = 0; i < sorted.size(); ++i) {
+                        sorted[i]->validated_comp = Composition::DEVICE;
+                        plan.entries.push_back({assigned_plane[i], sorted[i]->id, static_cast<uint32_t>(i)});
+                    }
+                }
+            }
+        }
+
+        // Strategy 2: HYBRID OVERLAY (ClientTarget on plane-0 + top 1..2 DEVICE layers on plane-1/plane-2)
+        // Great for 4-layer Desktop (Wallpaper+Launcher in cached ClientTarget, StatusBar+NavBar on HW overlays!)
+        if (can_hw_overlay && plan.mode == ValidatedPlan::Mode::CLIENT_ONLY && sorted.size() >= 2) {
+            CachedBuffer* ct_buf = disp_->getClientTargetBuffer(active_client_slot_);
+            if (ct_buf) {
+                size_t max_top = std::min(nplanes - 1, sorted.size() - 1);
+                std::vector<size_t> top_indices;
+                for (size_t k = 0; k < max_top; ++k) {
+                    size_t li = sorted.size() - 1 - k;
+                    size_t pi = nplanes - 1 - k;
+                    if (!isLayerEligibleForPlaneLocked(*sorted[li], pi, /*is_bottom_plane=*/false)) {
+                        break;
+                    }
+                    top_indices.push_back(li);
+                }
+
+                if (!top_indices.empty()) {
+                    std::reverse(top_indices.begin(), top_indices.end());  // bottom-to-top order
+                    std::vector<PlaneCommitEntry> test_entries;
+                    PlaneCommitEntry ct_e{};
+                    ct_e.plane_idx = 0;
+                    ct_e.layer_id = -1;
+                    ct_e.buf = ct_buf;
+                    ct_e.zpos = 0;
+                    ct_e.alpha = 1.0f;
+                    ct_e.blend = BlendMode::NONE;
+                    ct_e.src_w_fp16 = std::min(ct_buf->width, disp_->width()) << 16;
+                    ct_e.src_h_fp16 = std::min(ct_buf->height, disp_->height()) << 16;
+                    ct_e.crtc_w = disp_->width();
+                    ct_e.crtc_h = disp_->height();
+                    test_entries.push_back(ct_e);
+
+                    bool ok = true;
+                    for (size_t j = 0; j < top_indices.size(); ++j) {
+                        PlaneCommitEntry pe{};
+                        if (!fillPlaneEntryLocked(*sorted[top_indices[j]], j + 1,
+                                                  static_cast<uint32_t>(j + 1), pe, /*take_fence=*/false)) {
+                            ok = false;
+                            break;
+                        }
+                        test_entries.push_back(pe);
+                    }
+
+                    if (ok && disp_->testAtomicPlan(test_entries)) {
+                        plan.mode = ValidatedPlan::Mode::HYBRID;
+                        plan.use_client_target = true;
+                        plan.entries.push_back({0, -1, 0});
+                        for (size_t j = 0; j < top_indices.size(); ++j) {
+                            sorted[top_indices[j]]->validated_comp = Composition::DEVICE;
+                            plan.entries.push_back({j + 1, sorted[top_indices[j]]->id,
+                                                    static_cast<uint32_t>(j + 1)});
+                        }
+                    }
+                }
+            }
+        }
+
+        validated_plan_ = std::move(plan);
+
+        std::vector<ChangedCompositionLayer> changes;
+        for (const auto& kv : layers_) {
+            if (kv.second.sf_known_comp != kv.second.validated_comp) {
+                changes.push_back(ChangedCompositionLayer{kv.first, kv.second.validated_comp});
+            }
+        }
+        return changes;
+    }
+
+    void presentValidatedPlan(std::vector<CommandResultPayload>* results) {
+        std::vector<PlaneCommitEntry> commit_entries;
+        std::vector<int64_t> cur_device_ids;
+        std::vector<int64_t> prev_device_ids;
+        ValidatedPlan::Mode mode = ValidatedPlan::Mode::CLIENT_ONLY;
+        bool use_client_fallback = false;
+        int fallback_client_slot = active_client_slot_;
+        int fallback_client_fence = -1;
+
+        {
+            std::lock_guard<std::mutex> lk(state_mutex_);
+            mode = validated_plan_.mode;
+            for (int64_t lid : prev_device_layer_ids_) {
+                if (layers_.count(lid) > 0) {
+                    prev_device_ids.push_back(lid);
+                }
+            }
+
+            if (mode == ValidatedPlan::Mode::CLIENT_ONLY || validated_plan_.entries.empty()) {
+                use_client_fallback = true;
+                fallback_client_fence = active_client_acquire_fence_;
+                active_client_acquire_fence_ = -1;
+            } else {
+                bool build_ok = true;
+                for (const auto& pe_spec : validated_plan_.entries) {
+                    if (pe_spec.layer_id < 0) {
+                        CachedBuffer* ct_buf = disp_->getClientTargetBuffer(active_client_slot_);
+                        if (!ct_buf) {
+                            build_ok = false;
+                            break;
+                        }
+                        PlaneCommitEntry ct_e{};
+                        ct_e.plane_idx = pe_spec.plane_idx;
+                        ct_e.layer_id = -1;
+                        ct_e.buf = ct_buf;
+                        ct_e.in_fence_fd = active_client_acquire_fence_;
+                        active_client_acquire_fence_ = -1;
+                        ct_e.zpos = pe_spec.zpos;
+                        ct_e.alpha = 1.0f;
+                        ct_e.blend = BlendMode::NONE;
+                        ct_e.src_w_fp16 = std::min(ct_buf->width, disp_->width()) << 16;
+                        ct_e.src_h_fp16 = std::min(ct_buf->height, disp_->height()) << 16;
+                        ct_e.crtc_w = disp_->width();
+                        ct_e.crtc_h = disp_->height();
+                        commit_entries.push_back(ct_e);
+                    } else {
+                        auto it = layers_.find(pe_spec.layer_id);
+                        if (it == layers_.end()) {
+                            build_ok = false;
+                            break;
+                        }
+                        PlaneCommitEntry le{};
+                        if (!fillPlaneEntryLocked(it->second, pe_spec.plane_idx, pe_spec.zpos, le,
+                                                  /*take_fence=*/true)) {
+                            build_ok = false;
+                            break;
+                        }
+                        commit_entries.push_back(le);
+                        cur_device_ids.push_back(pe_spec.layer_id);
+                    }
+                }
+                if (!build_ok) {
+                    for (auto& e : commit_entries) {
+                        if (e.in_fence_fd >= 0) close(e.in_fence_fd);
+                    }
+                    commit_entries.clear();
+                    cur_device_ids.clear();
+                    use_client_fallback = true;
+                    mode = ValidatedPlan::Mode::CLIENT_ONLY;
+                    fallback_client_fence = active_client_acquire_fence_;
+                    active_client_acquire_fence_ = -1;
+                }
+            }
+            prev_device_layer_ids_ = cur_device_ids;
+        }
+
+        int pfence = -1;
+        bool ok = false;
+        if (use_client_fallback) {
+            ok = disp_->presentClientTargetOnly(fallback_client_slot, fallback_client_fence, &pfence);
+        } else {
+            ok = disp_->presentPlan(commit_entries, &pfence);
+        }
+
+        total_presents_++;
+        if (mode == ValidatedPlan::Mode::FULL_DEVICE && ok) {
+            full_hw_presents_++;
+        } else if (mode == ValidatedPlan::Mode::HYBRID && ok) {
+            hybrid_presents_++;
+        } else {
+            client_presents_++;
+        }
+        if ((total_presents_ % 600) == 1 || (total_presents_ % 600) == 0) {
+            ALOGI("v46 HWC3 overlay stats: total=%llu full_hw=%llu hybrid=%llu client=%llu",
+                  static_cast<unsigned long long>(total_presents_),
+                  static_cast<unsigned long long>(full_hw_presents_),
+                  static_cast<unsigned long long>(hybrid_presents_),
+                  static_cast<unsigned long long>(client_presents_));
+        }
+
+        // Emit ReleaseFences for previous frame's DEVICE layers (signaled when this frame latches!)
+        if (!prev_device_ids.empty() && pfence >= 0) {
+            ReleaseFences rf{};
+            rf.display = kPrimaryDisplayId;
+            for (int64_t lid : prev_device_ids) {
+                int rfd = fcntl(pfence, F_DUPFD_CLOEXEC, 0);
+                if (rfd >= 0) {
+                    ReleaseFences::Layer rfl{};
+                    rfl.layer = lid;
+                    rfl.fence = ScopedFileDescriptor(rfd);
+                    rf.layers.push_back(std::move(rfl));
+                }
+            }
+            if (!rf.layers.empty()) {
+                results->push_back(
+                    CommandResultPayload::make<CommandResultPayload::releaseFences>(std::move(rf)));
+            }
+        }
+
+        PresentFence pf{};
+        pf.display = kPrimaryDisplayId;
+        pf.fence = ScopedFileDescriptor(pfence);
+        results->push_back(
+            CommandResultPayload::make<CommandResultPayload::presentFence>(std::move(pf)));
+    }
+
     void vsyncLoop() {
         while (!stop_vsync_) {
-            if (!vsync_enabled_) {
-                usleep(10000);
-                continue;
+            {
+                std::unique_lock<std::mutex> lk(vsync_cv_mutex_);
+                vsync_cv_.wait(lk, [this]() { return stop_vsync_.load() || vsync_enabled_.load(); });
             }
+            if (stop_vsync_) break;
             int64_t ts = disp_->waitVBlank();
             if (!vsync_enabled_ || stop_vsync_) continue;
             std::shared_ptr<IComposerCallback> cb;
@@ -1079,12 +1850,23 @@ class Pchm30ComposerClient : public BnComposerClient {
     std::shared_ptr<DrmDisplay> disp_;
     std::mutex state_mutex_;
     int64_t next_layer_id_ = 1;
-    std::unordered_map<int64_t, Composition> layers_;
+    std::unordered_map<int64_t, LayerState> layers_;
+    bool display_color_transform_identity_ = true;
+    ValidatedPlan validated_plan_{};
+    std::vector<int64_t> prev_device_layer_ids_;
+
     int32_t active_client_slot_ = 0;
-    int active_acquire_fence_ = -1;
+    int active_client_acquire_fence_ = -1;
+
+    uint64_t total_presents_ = 0;
+    uint64_t full_hw_presents_ = 0;
+    uint64_t hybrid_presents_ = 0;
+    uint64_t client_presents_ = 0;
 
     std::mutex cb_mutex_;
     std::shared_ptr<IComposerCallback> cb_;
+    std::mutex vsync_cv_mutex_;
+    std::condition_variable vsync_cv_;
     std::atomic<bool> vsync_enabled_{false};
     std::atomic<bool> stop_vsync_{false};
     std::thread vsync_thread_;
@@ -1097,7 +1879,7 @@ class Pchm30Composer : public BnComposer {
     ScopedAStatus createClient(std::shared_ptr<IComposerClient>* out) override {
         auto client = ndk::SharedRefBase::make<Pchm30ComposerClient>(disp_);
         *out = client;
-        ALOGI("Created Pchm30ComposerClient");
+        ALOGI("Created Pchm30ComposerClient (v46 3-plane DPU overlay)");
         return ScopedAStatus::ok();
     }
 
@@ -1114,7 +1896,7 @@ class Pchm30Composer : public BnComposer {
 
 int main() {
     setpriority(PRIO_PROCESS, 0, -8);
-    ALOGI("Starting PCHM30 Open-Source DRM Atomic KMS IComposer3 service (v42 low-latency)...");
+    ALOGI("Starting PCHM30 Open-Source DRM Atomic KMS IComposer3 service (v46 3-plane DPU overlay + CV vsync)...");
     auto disp = std::make_shared<DrmDisplay>();
     if (!disp->init()) {
         ALOGE("DrmDisplay::init() failed!");

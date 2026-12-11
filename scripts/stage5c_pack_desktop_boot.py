@@ -752,38 +752,70 @@ wait
 
 TUNE_V42_SH = """\
 #!/system/bin/sh
-# PCHM30 v42 Smoothness + Deep Standby Runtime Tuning
+# PCHM30 v46 Deep Smoothness + Low-Power Architecture Runtime Tuning
 PHASE="$1"
 
-# 1. Scheduler uclamp: balanced Snapdragon 665 sweet spot — fast touch/UI response without pinning
-#    Gold/Silver cores at 1.8-2.0 GHz during steady video playback (saves ~250-300mA active draw!),
-#    while capping background/system-background so standby wakeups never spike cores!
+# 1. CRITICAL v46 POWER FIX: Linux 6.12 defaults sched_util_clamp_min_rt_default = 1024 (100% MAX 2.016 GHz)!
+#    Every tiny 0.1ms AudioFlinger / SurfaceFlinger / IRQ RT wakeup was slamming Gold cores to 2.016 GHz turbo
+#    (45% of total uptime!). Setting 160 (~15.6%) lets EAS pick efficient mid frequencies while heavy frames
+#    naturally ramp to 1.8-2.0 GHz via PELT — slashes active CPU power & heat without hurting smoothness!
+[ -w /proc/sys/kernel/sched_util_clamp_min_rt_default ] && echo 160 > /proc/sys/kernel/sched_util_clamp_min_rt_default 2>/dev/null
+[ -w /proc/sys/kernel/sched_schedstats ] && echo 0 > /proc/sys/kernel/sched_schedstats 2>/dev/null
+
+# 2. Scheduler uclamp across Android + ColorOS cgroups:
+#    - display/systemui/touch get min=20 + latency_sensitive=1 for crisp 60fps UI & instant touch response
+#    - top-app/foreground get gentle min=12/10 so video playback & scrolling stay efficient without turbo-pinning
+#    - ALL ColorOS background cgroups capped so background telemetry/sync never wakes Gold cores!
 for pair in \
-    "top-app 18 1" \
+    "top-app 12 1" \
+    "foreground 10 1" \
     "display 20 1" \
-    "foreground 15 1" \
     "systemui 20 1" \
-    "rt 20 1"; do
+    "touch 20 1" \
+    "rt 16 1"; do
     set -- $pair
     grp="$1"; umin="$2"; lsens="$3"
     [ -w "/dev/cpuctl/$grp/cpu.uclamp.min" ] && echo "$umin" > "/dev/cpuctl/$grp/cpu.uclamp.min" 2>/dev/null
     [ -w "/dev/cpuctl/$grp/cpu.uclamp.latency_sensitive" ] && echo "$lsens" > "/dev/cpuctl/$grp/cpu.uclamp.latency_sensitive" 2>/dev/null
 done
-[ -w /dev/cpuctl/background/cpu.uclamp.max ] && echo 45 > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null
-[ -w /dev/cpuctl/system-background/cpu.uclamp.max ] && echo 35 > /dev/cpuctl/system-background/cpu.uclamp.max 2>/dev/null
+for cap in \
+    "background 40" \
+    "system-background 30" \
+    "bg 35" \
+    "l-background 30" \
+    "restricted-background 30" \
+    "h-background 45" \
+    "log 25" \
+    "camera-background 35" \
+    "dex2oat 60"; do
+    set -- $cap
+    grp="$1"; umax="$2"
+    [ -w "/dev/cpuctl/$grp/cpu.uclamp.max" ] && echo "$umax" > "/dev/cpuctl/$grp/cpu.uclamp.max" 2>/dev/null
+done
 
-# 2. Balanced GPU ramp (20ms polling -> snappy UI ramp, drops from 745 MHz -> 320/465 MHz on 30fps video)
+# 3. Balanced GPU devfreq polling (20ms) & schedutil rate_limit_us=4000 on BOTH Silver and Gold clusters
+#    (filters 1ms micro-jitter turbo spikes on Gold while keeping <4ms ramp latency)
 [ -w /sys/class/devfreq/5900000.gpu/polling_interval ] && echo 20 > /sys/class/devfreq/5900000.gpu/polling_interval 2>/dev/null
-
-# 3. Filter 1ms micro-jitter spikes on Silver cluster during screen-off idle
 [ -w /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us ] && echo 4000 > /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us 2>/dev/null
+[ -w /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us ] && echo 4000 > /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us 2>/dev/null
 
-# 4. Allow USB PHY & DWC3 controller to runtime-suspend automatically when USB cable is unplugged
+# 4. Memory / ZRAM / UFS I/O smoothness (8 GB RAM: avoid aggressive swappiness=160 zram thrashing)
+[ -w /proc/sys/vm/swappiness ] && echo 60 > /proc/sys/vm/swappiness 2>/dev/null
+[ -w /proc/sys/vm/vfs_cache_pressure ] && echo 80 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null
+[ -w /proc/sys/vm/page-cluster ] && echo 0 > /proc/sys/vm/page-cluster 2>/dev/null
+for blk in /sys/block/sd*; do
+    [ -w "$blk/queue/read_ahead_kb" ] && echo 128 > "$blk/queue/read_ahead_kb" 2>/dev/null
+    [ -w "$blk/queue/iostats" ] && echo 0 > "$blk/queue/iostats" 2>/dev/null
+done
+
+# 5. Allow USB PHY & DWC3 controller to runtime-suspend automatically when USB cable is unplugged
 [ -w /sys/devices/platform/soc/1613000.phy/power/control ] && echo auto > /sys/devices/platform/soc/1613000.phy/power/control 2>/dev/null
 [ -w /sys/devices/platform/soc/4ef8800.usb/power/control ] && echo auto > /sys/devices/platform/soc/4ef8800.usb/power/control 2>/dev/null
 
-# 5. On daily persistent /data boot_completed, ensure SystemUI & Launcher are AOT speed-compiled once in background
+# 6. On daily persistent /data boot_completed: disable heavy ColorOS 200px RenderEngine window blurs
+#    and ensure SystemUI & Launcher are AOT speed-compiled once in background
 if [ "$PHASE" = "completed" ] && [ -f /dev/hal612/daily_real_data ]; then
+    settings put global disable_window_blurs 1 2>/dev/null
     (
         sleep 8
         for pkg in com.android.systemui com.android.launcher; do
@@ -793,7 +825,7 @@ if [ "$PHASE" = "completed" ] && [ -f /dev/hal612/daily_real_data ]; then
         done
     ) &
 fi
-echo "[pchm30_tune_v42] applied ($PHASE): uclamp + gpu_poll=10 + silver_rl=4000 + usb_rpm=auto" > /dev/kmsg
+echo "[pchm30_tune_v46] applied ($PHASE): rt_uclamp=160 + schedstats=0 + p0/p4_rl=4000 + swappiness=60 + blurs=0" > /dev/kmsg
 exit 0
 """.encode("utf-8")
 

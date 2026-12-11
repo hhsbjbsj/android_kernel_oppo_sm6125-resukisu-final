@@ -229,7 +229,8 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
     setup_c.write_text(text, encoding="utf-8")
     print(f"[PASS] Injected built-in PCHM30 DTB ({compiled_dtb.stat().st_size} B) + warm-reboot watchdog into arch/arm64/kernel/")
 
-    # 3. Stabilize SM6125 SKhynix UFS 2.1 link on PCHM30: skip unstable clk_scaling/hibern8/clkgating/rpm_autosuspend
+    # 3. Stabilize SM6125 SKhynix UFS 2.1 link on PCHM30: enable safe clk_gating + hibern8 (saves 300/240/150MHz
+    #    UFS clocks + M-PHY power at idle!) while keeping broken SM6125 clk_scaling & aggr_power_collapse disabled.
     ufs_qcom = kernel_dir / "drivers/ufs/host/ufs-qcom.c"
     if ufs_qcom.is_file():
         uq_text = ufs_qcom.read_text(encoding="utf-8")
@@ -240,13 +241,15 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                 raise SystemExit("[FATAL] Could not locate ufs_qcom_set_caps() in drivers/ufs/host/ufs-qcom.c")
             patch = (
                 '\tif (of_machine_is_compatible("oppo,pchm30")) {\n'
-                '\t\tdev_info(hba->dev, "pchm30: keeping UFS link active (disabling broken SM6125 clk_scaling/hibern8/clkgate)\\n");\n'
+                '\t\thba->caps |= UFSHCD_CAP_CLK_GATING;\n'
+                '\t\thba->caps |= UFSHCD_CAP_HIBERN8_WITH_CLK_GATING;\n'
+                '\t\tdev_info(hba->dev, "pchm30: UFS clk_gating + hibern8 enabled (clk_scaling/aggr_pc disabled)\\n");\n'
                 '\t\treturn;\n'
                 '\t}\n'
             )
             uq_text = uq_text[: m_cap.end()] + patch + uq_text[m_cap.end() :]
             ufs_qcom.write_text(uq_text, encoding="utf-8")
-            print("[PASS] Patched ufs_qcom_set_caps() in drivers/ufs/host/ufs-qcom.c for PCHM30 UFS stability")
+            print("[PASS] Patched ufs_qcom_set_caps() in drivers/ufs/host/ufs-qcom.c (v46 clk_gating + hibern8)")
 
     # 4. Stage native BOE NT36525B 3-lane DSI panel driver (compiled via CONFIG_DRM_MSM_DSI=y -> zero Kconfig/ccache churn!)
     repo_root = Path(__file__).resolve().parent.parent
@@ -841,62 +844,22 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             vfe_c.write_text(v_text, encoding="utf-8")
             print("[PASS] Patched drivers/media/platform/qcom/camss/camss-vfe.c (keep VFE clocks & GDSC warm across close(vfd))")
 
-    # 4c9. Prevent SM6125 Camera NoC/AHB2PHY/PLL hard reset on close(/dev/video0):
-    #      keep CAMSS GDSCs ALWAYS_ON and mark shared AHB2PHY_CSI / CAMSS AHB / GPLL4 / GPLL5 critical.
+    # 4c9. v46 Power Optimization: Let CAMSS GDSCs (top/vfe0/vfe1) and GPLL4/GPLL5/GPLL8 stay OFF from boot
+    #      until camera is actually opened! Patches 4c7/4c8/4c8b already keep CSIPHY/CSID/ISPIF/VFE clocks &
+    #      pm_runtime warm after first camera open so close(/dev/video0) never resets SoC, while avoiding
+    #      burning 3 GHz-class Alpha PLLs (960/933/806 MHz) + 3 GDSCs 24/7 during normal daily use!
+    #      Keep only gcc_ahb2phy_csi_clk (tiny cfg_noc_ahb branch, zero PLL overhead) critical.
     gcc_c = kernel_dir / "drivers/clk/qcom/gcc-sm6125.c"
     if gcc_c.is_file():
         g_text = gcc_c.read_text(encoding="utf-8")
         if "pchm30_camss_gdsc_keep" not in g_text:
-            for gname in ("camss_vfe0_gdsc", "camss_vfe1_gdsc", "camss_top_gdsc"):
-                old_g = (
-                    f"\t.pd = {{\n"
-                    f"\t\t.name = \"{gname}\",\n"
-                    f"\t}},\n"
-                    f"\t.pwrsts = PWRSTS_OFF_ON,\n"
-                    f"}};"
-                )
-                new_g = (
-                    f"\t/* pchm30_camss_gdsc_keep */\n"
-                    f"\t.pd = {{\n"
-                    f"\t\t.name = \"{gname}\",\n"
-                    f"\t}},\n"
-                    f"\t.pwrsts = PWRSTS_OFF_ON,\n"
-                    f"\t.flags = ALWAYS_ON,\n"
-                    f"}};"
-                )
-                if old_g not in g_text:
-                    raise SystemExit(f"[FATAL] Could not locate {gname} in drivers/clk/qcom/gcc-sm6125.c")
-                g_text = g_text.replace(old_g, new_g, 1)
-
-            crit_repls = [
-                (
-                    '\t\t\t.name = "gcc_ahb2phy_csi_clk",\n\t\t\t.ops = &clk_branch2_ops,\n',
-                    '\t\t\t.name = "gcc_ahb2phy_csi_clk",\n\t\t\t.flags = CLK_IS_CRITICAL,\n\t\t\t.ops = &clk_branch2_ops,\n',
-                ),
-                (
-                    '\t\t\t.name = "gcc_camss_top_ahb_clk",\n\t\t\t.parent_hws = (const struct clk_hw*[]){\n\t\t\t\t&gcc_camss_ahb_clk_src.clkr.hw,\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.flags = CLK_SET_RATE_PARENT,\n',
-                    '\t\t\t.name = "gcc_camss_top_ahb_clk",\n\t\t\t.parent_hws = (const struct clk_hw*[]){\n\t\t\t\t&gcc_camss_ahb_clk_src.clkr.hw,\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.flags = CLK_SET_RATE_PARENT | CLK_IS_CRITICAL,\n',
-                ),
-                (
-                    '\t\t\t.name = "gcc_camss_ispif_ahb_clk",\n\t\t\t.parent_hws = (const struct clk_hw*[]){\n\t\t\t\t&gcc_camss_ahb_clk_src.clkr.hw,\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.flags = CLK_SET_RATE_PARENT,\n',
-                    '\t\t\t.name = "gcc_camss_ispif_ahb_clk",\n\t\t\t.parent_hws = (const struct clk_hw*[]){\n\t\t\t\t&gcc_camss_ahb_clk_src.clkr.hw,\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.flags = CLK_SET_RATE_PARENT | CLK_IS_CRITICAL,\n',
-                ),
-                (
-                    '\t\t\t.name = "gpll4_out_main",\n\t\t\t.parent_data = &(const struct clk_parent_data){\n\t\t\t\t.fw_name = "bi_tcxo",\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.ops = &clk_alpha_pll_ops,\n',
-                    '\t\t\t.name = "gpll4_out_main",\n\t\t\t.parent_data = &(const struct clk_parent_data){\n\t\t\t\t.fw_name = "bi_tcxo",\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.flags = CLK_IS_CRITICAL,\n\t\t\t.ops = &clk_alpha_pll_ops,\n',
-                ),
-                (
-                    '\t\t\t.name = "gpll5_out_main",\n\t\t\t.parent_data = &(const struct clk_parent_data){\n\t\t\t\t.fw_name = "bi_tcxo",\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.ops = &clk_alpha_pll_ops,\n',
-                    '\t\t\t.name = "gpll5_out_main",\n\t\t\t.parent_data = &(const struct clk_parent_data){\n\t\t\t\t.fw_name = "bi_tcxo",\n\t\t\t},\n\t\t\t.num_parents = 1,\n\t\t\t.flags = CLK_IS_CRITICAL,\n\t\t\t.ops = &clk_alpha_pll_ops,\n',
-                ),
-            ]
-            for old_c, new_c in crit_repls:
-                if old_c not in g_text:
-                    raise SystemExit(f"[FATAL] Could not locate critical clock block in gcc-sm6125.c: {old_c[:60]!r}")
-                g_text = g_text.replace(old_c, new_c, 1)
-
+            old_csi = '\t\t\t.name = "gcc_ahb2phy_csi_clk",\n\t\t\t.ops = &clk_branch2_ops,\n'
+            new_csi = '\t\t\t/* pchm30_camss_gdsc_keep (v46 low-power: only ahb2phy_csi critical; GPLL4/5/8 & CAMSS GDSCs on-demand) */\n\t\t\t.name = "gcc_ahb2phy_csi_clk",\n\t\t\t.flags = CLK_IS_CRITICAL,\n\t\t\t.ops = &clk_branch2_ops,\n'
+            if old_csi not in g_text:
+                raise SystemExit("[FATAL] Could not locate gcc_ahb2phy_csi_clk in gcc-sm6125.c")
+            g_text = g_text.replace(old_csi, new_csi, 1)
             gcc_c.write_text(g_text, encoding="utf-8")
-            print("[PASS] Patched drivers/clk/qcom/gcc-sm6125.c (CAMSS GDSCs ALWAYS_ON + AHB2PHY_CSI/CAMSS_AHB/GPLL4/GPLL5 CRITICAL)")
+            print("[PASS] Patched drivers/clk/qcom/gcc-sm6125.c (v46 on-demand CAMSS GDSCs & GPLL4/5/8, only ahb2phy_csi critical)")
 
     # 4d. Allow Android 17 wificond NL80211_CMD_TRIGGER_SCAN on WCN3990 ath10k_snoc:
     #     gracefully strip NL80211_SCAN_FLAG_RANDOM_ADDR when wiphy lacks random-MAC scan feature instead of -EOPNOTSUPP (95)!

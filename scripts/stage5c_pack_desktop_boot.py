@@ -230,8 +230,8 @@ on early-init
     export TU_DEBUG gmem,noubwc
     export FD_MESA_DEBUG noubwc
     # v48: Persistent multi-file Mesa Turnip IR3 shader cache across all apps & SurfaceFlinger!
-    # Eliminates repeat CPU shader compilation stutters on app launches & rapid app-to-app interrupts!
-    export MESA_SHADER_CACHE_DIR /data/misc/mesa_cache
+    # Lives at /data/mesa_cache (1777) directly under /data (0771 -> traversable by ALL app UIDs!)
+    export MESA_SHADER_CACHE_DIR /data/mesa_cache
     export MESA_SHADER_CACHE_MAX_SIZE 256M
     export MESA_DISK_CACHE_MULTI_FILE 1
     setprop debug.stagefright.omx_default_rank 1000
@@ -499,8 +499,8 @@ else
         mount -t ext4 -o rw,lazytime,nosuid,nodev,noatime,discard,noauto_da_alloc,resgid=1065 "$UDATA" /data 2>/dev/kmsg
     fi
     if grep -q ' /data ' /proc/mounts 2>/dev/null; then
-        mkdir -p /data/misc/keystore /data/system_de/0/spblob /data/misc/mesa_cache 2>/dev/null
-        chmod 1777 /data/misc/mesa_cache 2>/dev/null
+        mkdir -p /data/misc/keystore /data/system_de/0/spblob /data/mesa_cache 2>/dev/null
+        chmod 1777 /data/mesa_cache 2>/dev/null
         if [ -f /data/system/locksettings.db ] && [ ! -f /data/system/locksettings.db.stock414 ]; then
             cp -p /data/system/locksettings.db /data/system/locksettings.db.stock414 2>/dev/null
         fi
@@ -731,7 +731,8 @@ echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
     fi
 ) &
 
-# Once Android finishes booting, keep touch FW loaded; in RAM-only test mode also set default brightness
+# Once Android finishes booting, keep touch FW loaded AND apply post-ROM-rc v48 smoothness/power settings
+# (Runs inside persistent pchm30_qcom_daemons so Android init `exec` never SIGKILLs the delayed tail!)
 (
     while [ "$(getprop sys.boot_completed)" != "1" ]; do
         sleep 2
@@ -744,6 +745,29 @@ echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
         settings put system screen_brightness_float 0.83 2>/dev/null
         settings put system screen_brightness 1700 2>/dev/null
         echo 1700 > /sys/class/backlight/5e94000.dsi.0/brightness 2>/dev/null
+    else
+        # Wait past ROM pchm30-native-compat.rc / pchm30-power-opt.rc boot_completed writes, then lock v48 tuning
+        sleep 6
+        mkdir -p /data/mesa_cache 2>/dev/null
+        chmod 1777 /data/mesa_cache 2>/dev/null
+        [ -w /proc/sys/vm/swappiness ] && echo 60 > /proc/sys/vm/swappiness 2>/dev/null
+        [ -w /proc/sys/vm/vfs_cache_pressure ] && echo 80 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null
+        [ -w /proc/sys/vm/page-cluster ] && echo 0 > /proc/sys/vm/page-cluster 2>/dev/null
+        for blk in /sys/block/sd*; do
+            [ -w "$blk/queue/read_ahead_kb" ] && echo 128 > "$blk/queue/read_ahead_kb" 2>/dev/null
+            [ -w "$blk/queue/iostats" ] && echo 0 > "$blk/queue/iostats" 2>/dev/null
+        done
+        settings put global disable_window_blurs 1 2>/dev/null
+        settings put global window_animation_scale 0.75 2>/dev/null
+        settings put global transition_animation_scale 0.75 2>/dev/null
+        settings put global animator_duration_scale 0.75 2>/dev/null
+        echo "[pchm30_v48_postboot] locked swappiness=60 ra=128 blurs=1 anim=0.75 mesa_cache=ready" > /dev/kmsg
+        sleep 6
+        for pkg in com.android.systemui com.android.launcher com.android.settings; do
+            if ! dumpsys package "$pkg" 2>/dev/null | grep -q 'status=speed\]'; then
+                cmd package compile -m speed "$pkg" >/dev/null 2>&1
+            fi
+        done
     fi
     if [ -w /sys/bus/spi/devices/spi0.0/load_fw ] && ! grep -q 'ready=1' /sys/bus/spi/devices/spi0.0/fw_info 2>/dev/null; then
         echo 1 > /sys/bus/spi/devices/spi0.0/load_fw 2>/dev/kmsg
@@ -802,8 +826,8 @@ PHASE="$1"
 [ -w /proc/sys/kernel/sched_schedstats ] && echo 0 > /proc/sys/kernel/sched_schedstats 2>/dev/null
 
 # 2. Ensure persistent world-writable sticky Mesa Turnip IR3 shader cache dir exists
-mkdir -p /data/misc/mesa_cache 2>/dev/null
-chmod 1777 /data/misc/mesa_cache 2>/dev/null
+mkdir -p /data/mesa_cache 2>/dev/null
+chmod 1777 /data/mesa_cache 2>/dev/null
 
 # 3. Scheduler uclamp across Android + ColorOS cgroups:
 #    - display/systemui/touch/rt get crisp responsiveness without turbo-pinning
@@ -853,32 +877,7 @@ done
 [ -w /sys/devices/platform/soc/1613000.phy/power/control ] && echo auto > /sys/devices/platform/soc/1613000.phy/power/control 2>/dev/null
 [ -w /sys/devices/platform/soc/4ef8800.usb/power/control ] && echo auto > /sys/devices/platform/soc/4ef8800.usb/power/control 2>/dev/null
 
-# 7. On daily persistent /data boot_completed (after ROM rc finishes at ~t+4s):
-#    - Re-apply swappiness=60, read_ahead=128, iostats=0
-#    - Disable heavy ColorOS window blurs & set crisp 0.75x interrupt-friendly animations
-#    - Ensure SystemUI, Launcher, and Settings are AOT speed-compiled
-if [ "$PHASE" = "completed" ] && [ -f /dev/hal612/daily_real_data ]; then
-    (
-        sleep 8
-        [ -w /proc/sys/vm/swappiness ] && echo 60 > /proc/sys/vm/swappiness 2>/dev/null
-        [ -w /proc/sys/vm/vfs_cache_pressure ] && echo 80 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null
-        for blk in /sys/block/sd*; do
-            [ -w "$blk/queue/read_ahead_kb" ] && echo 128 > "$blk/queue/read_ahead_kb" 2>/dev/null
-            [ -w "$blk/queue/iostats" ] && echo 0 > "$blk/queue/iostats" 2>/dev/null
-        done
-        settings put global disable_window_blurs 1 2>/dev/null
-        settings put global window_animation_scale 0.75 2>/dev/null
-        settings put global transition_animation_scale 0.75 2>/dev/null
-        settings put global animator_duration_scale 0.75 2>/dev/null
-        sleep 8
-        for pkg in com.android.systemui com.android.launcher com.android.settings; do
-            if ! dumpsys package "$pkg" 2>/dev/null | grep -q 'status=speed\]'; then
-                cmd package compile -m speed "$pkg" >/dev/null 2>&1
-            fi
-        done
-    ) &
-fi
-echo "[pchm30_tune_v48] applied ($PHASE): mesa_cache + auto_latch=1 + rt_uclamp=224 + p4_rl=2000 + anim=0.75 + blurs=0" > /dev/kmsg
+echo "[pchm30_tune_v48] applied ($PHASE): mesa_cache + auto_latch=1 + rt_uclamp=224 + p4_rl=2000" > /dev/kmsg
 exit 0
 """.encode("utf-8")
 

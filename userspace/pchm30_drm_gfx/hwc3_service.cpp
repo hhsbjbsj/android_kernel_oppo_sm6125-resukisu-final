@@ -303,6 +303,10 @@ class DrmDisplay {
 
     ~DrmDisplay() {
         clearSlots();
+        if (prev_out_fence_ >= 0) {
+            close(prev_out_fence_);
+            prev_out_fence_ = -1;
+        }
         if (mode_blob_id_ && drm_fd_ >= 0) drmModeDestroyPropertyBlob(drm_fd_, mode_blob_id_);
         if (drm_fd_ >= 0) close(drm_fd_);
     }
@@ -340,6 +344,12 @@ class DrmDisplay {
         if (on == power_on_ && !need_modeset_) return true;
         power_on_ = on;
         if (!on) {
+            if (prev_out_fence_ >= 0) {
+                struct pollfd pfd{prev_out_fence_, POLLIN, 0};
+                poll(&pfd, 1, 50);
+                close(prev_out_fence_);
+                prev_out_fence_ = -1;
+            }
             setBrightnessLocked(0.0f, /*allow_during_modeset=*/true);
             drmModeAtomicReq* req = drmModeAtomicAlloc();
             if (req) {
@@ -438,16 +448,44 @@ class DrmDisplay {
             }
         }
 
-        // ALWAYS wait on the GPU acquire fence before scanning out on SM6125 MDP5.
-        // Passing Turnip Vulkan sync_file directly via IN_FENCE_FD on blocking commits can race
-        // with Adreno 610 tile writeback during heavy animations (charging / wake / fade), producing black tiles.
-        if (acquire_fence_fd >= 0) {
-            struct pollfd pfd{acquire_fence_fd, POLLIN, 0};
-            poll(&pfd, 1, 500);
-            close(acquire_fence_fd);
-            acquire_fence_fd = -1;
-        }
+        // True pipelined 60 FPS atomic KMS presentation:
+        // - On steady-state frames (!need_modeset_), use DRM_MODE_ATOMIC_NONBLOCK + IN_FENCE_FD
+        //   so SurfaceFlinger returns in <1ms and renders Frame N+1 while MDP5 scans out Frame N!
+        //   Pacing against prev_out_fence_ ensures we never hit -EBUSY if two frames arrive inside one VBlank.
+        // - On modeset wake-up (need_modeset_), stay synchronous + wait acquire_fence + 3 VBlanks before BL ON.
         int in_fence = -1;
+        uint32_t flags = 0;
+
+        if (need_modeset_) {
+            if (prev_out_fence_ >= 0) {
+                close(prev_out_fence_);
+                prev_out_fence_ = -1;
+            }
+            if (acquire_fence_fd >= 0) {
+                struct pollfd pfd{acquire_fence_fd, POLLIN, 0};
+                poll(&pfd, 1, 500);
+                close(acquire_fence_fd);
+                acquire_fence_fd = -1;
+            }
+            flags |= DRM_MODE_ATOMIC_ALLOW_MODESET;
+        } else {
+            if (prev_out_fence_ >= 0) {
+                struct pollfd pfd{prev_out_fence_, POLLIN, 0};
+                poll(&pfd, 1, 35);
+                close(prev_out_fence_);
+                prev_out_fence_ = -1;
+            }
+            if (acquire_fence_fd >= 0 && prop_plane_in_fence_) {
+                in_fence = acquire_fence_fd;
+                acquire_fence_fd = -1;
+            } else if (acquire_fence_fd >= 0) {
+                struct pollfd pfd{acquire_fence_fd, POLLIN, 0};
+                poll(&pfd, 1, 500);
+                close(acquire_fence_fd);
+                acquire_fence_fd = -1;
+            }
+            flags |= DRM_MODE_ATOMIC_NONBLOCK;
+        }
 
         drmModeAtomicReq* req = drmModeAtomicAlloc();
         if (!req) {
@@ -455,12 +493,10 @@ class DrmDisplay {
             return false;
         }
 
-        uint32_t flags = 0;
         if (need_modeset_) {
             drmModeAtomicAddProperty(req, conn_id_, prop_conn_crtc_id_, crtc_id_);
             drmModeAtomicAddProperty(req, crtc_id_, prop_crtc_active_, 1);
             drmModeAtomicAddProperty(req, crtc_id_, prop_crtc_mode_id_, mode_blob_id_);
-            flags |= DRM_MODE_ATOMIC_ALLOW_MODESET;
         }
 
         int32_t out_fence = -1;
@@ -486,13 +522,17 @@ class DrmDisplay {
         }
 
         int ret = drmModeAtomicCommit(drm_fd_, req, flags, nullptr);
-        if (ret != 0 && in_fence >= 0) {
-            // Retry once after waiting on in_fence in case driver rejected fence
+        if (ret != 0 && ((flags & DRM_MODE_ATOMIC_NONBLOCK) || in_fence >= 0)) {
+            // Safe synchronous fallback if kernel rejected NONBLOCK (-EBUSY) or IN_FENCE_FD (-EINVAL)
             drmModeAtomicFree(req);
-            struct pollfd pfd{in_fence, POLLIN, 0};
-            poll(&pfd, 1, 200);
-            close(in_fence);
-            in_fence = -1;
+            if (in_fence >= 0) {
+                struct pollfd pfd{in_fence, POLLIN, 0};
+                poll(&pfd, 1, 200);
+                close(in_fence);
+                in_fence = -1;
+            }
+            flags &= ~static_cast<uint32_t>(DRM_MODE_ATOMIC_NONBLOCK);
+            out_fence = -1;
             req = drmModeAtomicAlloc();
             if (req) {
                 if (need_modeset_) {
@@ -543,6 +583,9 @@ class DrmDisplay {
                   width_, height_, buf.fb_id, bl);
         }
         frame_count_++;
+        if (out_fence >= 0) {
+            prev_out_fence_ = fcntl(out_fence, F_DUPFD_CLOEXEC, 0);
+        }
         if (out_present_fence_fd) {
             *out_present_fence_fd = out_fence;
         } else if (out_fence >= 0) {
@@ -558,8 +601,8 @@ class DrmDisplay {
                 DRM_VBLANK_RELATIVE | (crtc_index_ == 1 ? DRM_VBLANK_SECONDARY : 0));
             vbl.request.sequence = 1;
             if (drmWaitVBlank(drm_fd_, &vbl) == 0) {
-                return static_cast<int64_t>(vbl.reply.tval_sec) * 1000000000LL +
-                       static_cast<int64_t>(vbl.reply.tval_usec) * 1000LL;
+                // Always return CLOCK_MONOTONIC aligned timestamp matching Android FrameTimeline!
+                return now_monotonic_ns();
             }
         }
         struct timespec req{0, vsync_period_ns_};
@@ -622,6 +665,7 @@ class DrmDisplay {
     int last_hw_brightness_ = -1;
     bool power_on_ = true;
     bool need_modeset_ = true;
+    int prev_out_fence_ = -1;
     uint64_t frame_count_ = 0;
 
     std::mutex mutex_;

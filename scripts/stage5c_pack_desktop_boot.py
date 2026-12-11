@@ -229,17 +229,29 @@ on early-init
     # Adreno 610 (without noubwc, linear AHardwareBuffer rendering produces blank/black output!).
     export TU_DEBUG gmem,noubwc
     export FD_MESA_DEBUG noubwc
+    # v48: Persistent multi-file Mesa Turnip IR3 shader cache across all apps & SurfaceFlinger!
+    # Eliminates repeat CPU shader compilation stutters on app launches & rapid app-to-app interrupts!
+    export MESA_SHADER_CACHE_DIR /data/misc/mesa_cache
+    export MESA_SHADER_CACHE_MAX_SIZE 256M
+    export MESA_DISK_CACHE_MULTI_FILE 1
     setprop debug.stagefright.omx_default_rank 1000
     setprop debug.renderengine.backend skiavkthreaded
     setprop persist.graphics.egl angle
     setprop debug.hwui.renderer skiagl
     setprop ro.hwui.use_vulkan false
-    setprop debug.sf.disable_backpressure 0
-    setprop debug.sf.latch_unsignaled 0
-    setprop debug.sf.auto_latch_unsignaled 0
+    # v48 60 FPS Pipelining Fix: enable auto_latch_unsignaled + latch_unsignaled + disable_backpressure
+    # so ANGLE->Turnip frames finishing near VSync latch immediately (with IN_FENCE_FD) instead of dropping to 30 FPS!
+    setprop debug.sf.disable_backpressure 1
+    setprop debug.sf.enable_gl_backpressure 0
+    setprop debug.sf.latch_unsignaled 1
+    setprop debug.sf.auto_latch_unsignaled 1
     setprop debug.sf.disable_client_composition_cache 0
+    setprop debug.sf.prime_shader_cache 1
+    setprop ro.surface_flinger.prime_shader_cache 1
     setprop persist.onetrace.enable 0
     setprop persist.sys.oplus.trace.enable 0
+    setprop persist.sys.wallpaperanimation.enable false
+    setprop persist.sys.oplus.anim_level 0
     setprop ro.surface_flinger.use_color_management false
     setprop ro.surface_flinger.supports_background_blur 0
     setprop ro.oplus.vfx.instance.enable 0
@@ -287,8 +299,13 @@ on post-fs-data
     exec - root root -- /system/bin/sh /dev/hal612/fix_ram_data.sh
 
 on boot
-    setprop debug.sf.auto_latch_unsignaled 0
+    setprop debug.sf.auto_latch_unsignaled 1
+    setprop debug.sf.latch_unsignaled 1
+    setprop debug.sf.disable_backpressure 1
+    setprop debug.sf.enable_gl_backpressure 0
     setprop debug.sf.unirender.ext.enable 0
+    setprop persist.sys.wallpaperanimation.enable false
+    setprop persist.sys.oplus.anim_level 0
     setprop debug.vfx.screeneffect 0
     setprop debug.vendor.vfx.curtaineffect.enable 0
     setprop debug.vendor.vfx.dppeffect.enable 0
@@ -370,9 +387,9 @@ on property:sys.usb.config=mtp
 on property:sys.boot_completed=1
     setprop persist.sys.usb.config adb
     setprop sys.usb.config adb
-    setprop debug.sf.auto_latch_unsignaled 0
-    exec - root root -- /system/bin/cmd window disable-blur 1
-    exec - root root -- /system/bin/settings put global disable_window_blurs 1
+    setprop debug.sf.auto_latch_unsignaled 1
+    setprop debug.sf.latch_unsignaled 1
+    setprop persist.sys.wallpaperanimation.enable false
     exec - root root -- /system/bin/sh /dev/hal612/tune_v42.sh completed
 
 service keymaster-4-0 /system/bin/drmserver
@@ -482,7 +499,8 @@ else
         mount -t ext4 -o rw,lazytime,nosuid,nodev,noatime,discard,noauto_da_alloc,resgid=1065 "$UDATA" /data 2>/dev/kmsg
     fi
     if grep -q ' /data ' /proc/mounts 2>/dev/null; then
-        mkdir -p /data/misc/keystore /data/system_de/0/spblob 2>/dev/null
+        mkdir -p /data/misc/keystore /data/system_de/0/spblob /data/misc/mesa_cache 2>/dev/null
+        chmod 1777 /data/misc/mesa_cache 2>/dev/null
         if [ -f /data/system/locksettings.db ] && [ ! -f /data/system/locksettings.db.stock414 ]; then
             cp -p /data/system/locksettings.db /data/system/locksettings.db.stock414 2>/dev/null
         fi
@@ -775,26 +793,28 @@ wait
 
 TUNE_V42_SH = """\
 #!/system/bin/sh
-# PCHM30 v47 Snappy Smoothness + Low-Power Runtime Tuning (A/B benchmark verified!)
+# PCHM30 v48 Interrupt-Smoothness + Low-Power Architecture Runtime Tuning
 PHASE="$1"
 
-# 1. Balanced RT uclamp floor: 320 (~31%) vs Linux default 1024 (100% turbo)!
-#    Live A/B test proved 320-384 slashes SystemUI jank 58%->33% & median 85ms->32ms while keeping
-#    screen-off standby identical (~92 mA on 500mA USB) and preventing 2.016 GHz turbo-pinning!
-[ -w /proc/sys/kernel/sched_util_clamp_min_rt_default ] && echo 320 > /proc/sys/kernel/sched_util_clamp_min_rt_default 2>/dev/null
+# 1. Balanced RT uclamp floor: 224 (~22%) — snappy SurfaceFlinger/SystemUI without pinning Gold cores
+#    at the 2.016 GHz voltage cliff during steady scrolling or video!
+[ -w /proc/sys/kernel/sched_util_clamp_min_rt_default ] && echo 224 > /proc/sys/kernel/sched_util_clamp_min_rt_default 2>/dev/null
 [ -w /proc/sys/kernel/sched_schedstats ] && echo 0 > /proc/sys/kernel/sched_schedstats 2>/dev/null
 
-# 2. Scheduler uclamp across Android + ColorOS cgroups:
-#    - display/systemui/touch/rt get responsive min=28..32 + latency_sensitive=1 for 60fps UI & shade pull
-#    - top-app/foreground get smooth min=22/16
-#    - ALL ColorOS background cgroups strictly capped so background telemetry/sync stays on Silver cores!
+# 2. Ensure persistent world-writable sticky Mesa Turnip IR3 shader cache dir exists
+mkdir -p /data/misc/mesa_cache 2>/dev/null
+chmod 1777 /data/misc/mesa_cache 2>/dev/null
+
+# 3. Scheduler uclamp across Android + ColorOS cgroups:
+#    - display/systemui/touch/rt get crisp responsiveness without turbo-pinning
+#    - ALL ColorOS background/telemetry cgroups strictly capped to Silver cores!
 for pair in \
-    "top-app 22 1" \
-    "foreground 16 1" \
-    "display 30 1" \
-    "systemui 32 1" \
-    "touch 32 1" \
-    "rt 28 1"; do
+    "top-app 18 1" \
+    "foreground 14 1" \
+    "display 25 1" \
+    "systemui 26 1" \
+    "touch 28 1" \
+    "rt 24 1"; do
     set -- $pair
     grp="$1"; umin="$2"; lsens="$3"
     [ -w "/dev/cpuctl/$grp/cpu.uclamp.min" ] && echo "$umin" > "/dev/cpuctl/$grp/cpu.uclamp.min" 2>/dev/null
@@ -803,24 +823,24 @@ done
 for cap in \
     "background 35" \
     "system-background 25" \
-    "bg 30" \
+    "bg 28" \
     "l-background 25" \
     "restricted-background 25" \
-    "h-background 40" \
+    "h-background 38" \
     "log 20" \
     "camera-background 30" \
-    "dex2oat 55"; do
+    "dex2oat 50"; do
     set -- $cap
     grp="$1"; umax="$2"
     [ -w "/dev/cpuctl/$grp/cpu.uclamp.max" ] && echo "$umax" > "/dev/cpuctl/$grp/cpu.uclamp.max" 2>/dev/null
 done
 
-# 3. Fast GPU ramp (10ms) & responsive schedutil rate_limit_us (Gold 1000us, Silver 2000us)
-[ -w /sys/class/devfreq/5900000.gpu/polling_interval ] && echo 10 > /sys/class/devfreq/5900000.gpu/polling_interval 2>/dev/null
-[ -w /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us ] && echo 2000 > /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us 2>/dev/null
-[ -w /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us ] && echo 1000 > /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us 2>/dev/null
+# 4. Balanced GPU devfreq polling (15ms) & schedutil rate_limit_us (Gold 2000us, Silver 2500us)
+[ -w /sys/class/devfreq/5900000.gpu/polling_interval ] && echo 15 > /sys/class/devfreq/5900000.gpu/polling_interval 2>/dev/null
+[ -w /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us ] && echo 2500 > /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us 2>/dev/null
+[ -w /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us ] && echo 2000 > /sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us 2>/dev/null
 
-# 4. Memory / ZRAM / UFS I/O smoothness (8 GB RAM: avoid aggressive swappiness=160 zram thrashing)
+# 5. Memory / ZRAM / UFS I/O smoothness (8 GB RAM: avoid aggressive swappiness=160 zram thrashing)
 [ -w /proc/sys/vm/swappiness ] && echo 60 > /proc/sys/vm/swappiness 2>/dev/null
 [ -w /proc/sys/vm/vfs_cache_pressure ] && echo 80 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null
 [ -w /proc/sys/vm/page-cluster ] && echo 0 > /proc/sys/vm/page-cluster 2>/dev/null
@@ -829,15 +849,17 @@ for blk in /sys/block/sd*; do
     [ -w "$blk/queue/iostats" ] && echo 0 > "$blk/queue/iostats" 2>/dev/null
 done
 
-# 5. Allow USB PHY & DWC3 controller to runtime-suspend automatically when USB cable is unplugged
+# 6. Allow USB PHY & DWC3 controller to runtime-suspend automatically when USB cable is unplugged
 [ -w /sys/devices/platform/soc/1613000.phy/power/control ] && echo auto > /sys/devices/platform/soc/1613000.phy/power/control 2>/dev/null
 [ -w /sys/devices/platform/soc/4ef8800.usb/power/control ] && echo auto > /sys/devices/platform/soc/4ef8800.usb/power/control 2>/dev/null
 
-# 6. On daily persistent /data boot_completed: re-apply VM/IO/blurs after ROM boot_completed rc runs,
-#    disable heavy ColorOS 200px RenderEngine window blurs, and ensure SystemUI & Launcher are AOT speed-compiled
+# 7. On daily persistent /data boot_completed (after ROM rc finishes at ~t+4s):
+#    - Re-apply swappiness=60, read_ahead=128, iostats=0
+#    - Disable heavy ColorOS window blurs & set crisp 0.75x interrupt-friendly animations
+#    - Ensure SystemUI, Launcher, and Settings are AOT speed-compiled
 if [ "$PHASE" = "completed" ] && [ -f /dev/hal612/daily_real_data ]; then
     (
-        sleep 4
+        sleep 8
         [ -w /proc/sys/vm/swappiness ] && echo 60 > /proc/sys/vm/swappiness 2>/dev/null
         [ -w /proc/sys/vm/vfs_cache_pressure ] && echo 80 > /proc/sys/vm/vfs_cache_pressure 2>/dev/null
         for blk in /sys/block/sd*; do
@@ -845,15 +867,18 @@ if [ "$PHASE" = "completed" ] && [ -f /dev/hal612/daily_real_data ]; then
             [ -w "$blk/queue/iostats" ] && echo 0 > "$blk/queue/iostats" 2>/dev/null
         done
         settings put global disable_window_blurs 1 2>/dev/null
-        sleep 6
-        for pkg in com.android.systemui com.android.launcher; do
+        settings put global window_animation_scale 0.75 2>/dev/null
+        settings put global transition_animation_scale 0.75 2>/dev/null
+        settings put global animator_duration_scale 0.75 2>/dev/null
+        sleep 8
+        for pkg in com.android.systemui com.android.launcher com.android.settings; do
             if ! dumpsys package "$pkg" 2>/dev/null | grep -q 'status=speed\]'; then
                 cmd package compile -m speed "$pkg" >/dev/null 2>&1
             fi
         done
     ) &
 fi
-echo "[pchm30_tune_v47] applied ($PHASE): rt_uclamp=320 + schedstats=0 + p4_rl=1000 + gpu_poll=10 + swappiness=60 + blurs=0" > /dev/kmsg
+echo "[pchm30_tune_v48] applied ($PHASE): mesa_cache + auto_latch=1 + rt_uclamp=224 + p4_rl=2000 + anim=0.75 + blurs=0" > /dev/kmsg
 exit 0
 """.encode("utf-8")
 

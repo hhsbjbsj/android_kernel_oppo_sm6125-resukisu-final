@@ -1250,7 +1250,7 @@ class Pchm30ComposerClient : public BnComposerClient {
 
     ScopedAStatus getColorModes(int64_t display, std::vector<ColorMode>* out) override {
         if (display != kPrimaryDisplayId) return make_hwc_error(EX_BAD_DISPLAY, "bad display");
-        *out = {ColorMode::NATIVE};
+        *out = {ColorMode::NATIVE, ColorMode::SRGB};
         return ScopedAStatus::ok();
     }
 
@@ -1366,7 +1366,7 @@ class Pchm30ComposerClient : public BnComposerClient {
 
     ScopedAStatus getRenderIntents(int64_t display, ColorMode, std::vector<RenderIntent>* out) override {
         if (display != kPrimaryDisplayId) return make_hwc_error(EX_BAD_DISPLAY, "bad display");
-        *out = {RenderIntent::COLORIMETRIC};
+        *out = {RenderIntent::COLORIMETRIC, RenderIntent::ENHANCE};
         return ScopedAStatus::ok();
     }
 
@@ -1445,6 +1445,7 @@ class Pchm30ComposerClient : public BnComposerClient {
         if (!on) {
             std::lock_guard<std::mutex> lk(state_mutex_);
             prev_device_layer_ids_.clear();
+            stable_hw_frames_ = 0;
         }
         return ScopedAStatus::ok();
     }
@@ -1625,58 +1626,69 @@ class Pchm30ComposerClient : public BnComposerClient {
                               nplanes >= 2 && !sorted.empty();
 
         // Strategy 1: FULL HARDWARE OVERLAY (1..3 layers -> 0 CLIENT layers -> ZERO GPU RenderEngine!)
+        // v48 Stability Hysteresis: require 15 consecutive 1..3-layer frames (~250ms) before promoting
+        // CLIENT_ONLY -> FULL_DEVICE so rapid app-to-app interrupt animations (which oscillate 3<->5 layers)
+        // stay rock-steady in CLIENT_ONLY with ZERO CompositionStrategyPredictionMiss stalls!
         if (can_hw_overlay && sorted.size() <= nplanes) {
-            // Find if at most 1 layer needs VIG (scaled or YUV); assign it to plane 0 (VIG)
-            int vig_layer_idx = -1;
-            int vig_count = 0;
-            for (size_t i = 0; i < sorted.size(); ++i) {
-                if (layerNeedsVigLocked(*sorted[i])) {
-                    vig_layer_idx = static_cast<int>(i);
-                    vig_count++;
+            if (validated_plan_.mode == ValidatedPlan::Mode::FULL_DEVICE || ++stable_hw_frames_ >= 15) {
+                // Find if at most 1 layer needs VIG (scaled or YUV); assign it to plane 0 (VIG)
+                int vig_layer_idx = -1;
+                int vig_count = 0;
+                for (size_t i = 0; i < sorted.size(); ++i) {
+                    if (layerNeedsVigLocked(*sorted[i])) {
+                        vig_layer_idx = static_cast<int>(i);
+                        vig_count++;
+                    }
                 }
-            }
 
-            if (vig_count <= 1) {
-                std::vector<size_t> assigned_plane(sorted.size(), 0);
-                if (vig_count == 1) {
-                    assigned_plane[static_cast<size_t>(vig_layer_idx)] = 0;
-                    size_t next_dma = 1;
+                if (vig_count <= 1) {
+                    std::vector<size_t> assigned_plane(sorted.size(), 0);
+                    if (vig_count == 1) {
+                        assigned_plane[static_cast<size_t>(vig_layer_idx)] = 0;
+                        size_t next_dma = 1;
+                        for (size_t i = 0; i < sorted.size(); ++i) {
+                            if (static_cast<int>(i) == vig_layer_idx) continue;
+                            assigned_plane[i] = next_dma++;
+                        }
+                    } else {
+                        for (size_t i = 0; i < sorted.size(); ++i) {
+                            assigned_plane[i] = i;
+                        }
+                    }
+
+                    bool all_ok = true;
+                    std::vector<PlaneCommitEntry> test_entries;
+                    test_entries.reserve(sorted.size());
                     for (size_t i = 0; i < sorted.size(); ++i) {
-                        if (static_cast<int>(i) == vig_layer_idx) continue;
-                        assigned_plane[i] = next_dma++;
+                        if (!isLayerEligibleForPlaneLocked(*sorted[i], assigned_plane[i], i == 0)) {
+                            all_ok = false;
+                            break;
+                        }
+                        PlaneCommitEntry pe{};
+                        if (!fillPlaneEntryLocked(*sorted[i], assigned_plane[i], static_cast<uint32_t>(i),
+                                                  pe, /*take_fence=*/false)) {
+                            all_ok = false;
+                            break;
+                        }
+                        test_entries.push_back(pe);
+                    }
+
+                    if (all_ok && disp_->testAtomicPlan(test_entries)) {
+                        plan.mode = ValidatedPlan::Mode::FULL_DEVICE;
+                        plan.use_client_target = false;
+                        for (size_t i = 0; i < sorted.size(); ++i) {
+                            sorted[i]->validated_comp = Composition::DEVICE;
+                            plan.entries.push_back({assigned_plane[i], sorted[i]->id, static_cast<uint32_t>(i)});
+                        }
+                    } else {
+                        stable_hw_frames_ = 0;
                     }
                 } else {
-                    for (size_t i = 0; i < sorted.size(); ++i) {
-                        assigned_plane[i] = i;
-                    }
-                }
-
-                bool all_ok = true;
-                std::vector<PlaneCommitEntry> test_entries;
-                test_entries.reserve(sorted.size());
-                for (size_t i = 0; i < sorted.size(); ++i) {
-                    if (!isLayerEligibleForPlaneLocked(*sorted[i], assigned_plane[i], i == 0)) {
-                        all_ok = false;
-                        break;
-                    }
-                    PlaneCommitEntry pe{};
-                    if (!fillPlaneEntryLocked(*sorted[i], assigned_plane[i], static_cast<uint32_t>(i),
-                                              pe, /*take_fence=*/false)) {
-                        all_ok = false;
-                        break;
-                    }
-                    test_entries.push_back(pe);
-                }
-
-                if (all_ok && disp_->testAtomicPlan(test_entries)) {
-                    plan.mode = ValidatedPlan::Mode::FULL_DEVICE;
-                    plan.use_client_target = false;
-                    for (size_t i = 0; i < sorted.size(); ++i) {
-                        sorted[i]->validated_comp = Composition::DEVICE;
-                        plan.entries.push_back({assigned_plane[i], sorted[i]->id, static_cast<uint32_t>(i)});
-                    }
+                    stable_hw_frames_ = 0;
                 }
             }
+        } else {
+            stable_hw_frames_ = 0;
         }
 
         // Strategy 2 (v47): Clean CLIENT_ONLY fallback for >3 layers / complex effects.
@@ -1787,7 +1799,7 @@ class Pchm30ComposerClient : public BnComposerClient {
             client_presents_++;
         }
         if ((total_presents_ % 600) == 1 || (total_presents_ % 600) == 0) {
-            ALOGI("v46 HWC3 overlay stats: total=%llu full_hw=%llu hybrid=%llu client=%llu",
+            ALOGI("v48 HWC3 overlay stats: total=%llu full_hw=%llu hybrid=%llu client=%llu",
                   static_cast<unsigned long long>(total_presents_),
                   static_cast<unsigned long long>(full_hw_presents_),
                   static_cast<unsigned long long>(hybrid_presents_),
@@ -1847,6 +1859,7 @@ class Pchm30ComposerClient : public BnComposerClient {
     bool display_color_transform_identity_ = true;
     ValidatedPlan validated_plan_{};
     std::vector<int64_t> prev_device_layer_ids_;
+    uint32_t stable_hw_frames_ = 0;
 
     int32_t active_client_slot_ = 0;
     int active_client_acquire_fence_ = -1;

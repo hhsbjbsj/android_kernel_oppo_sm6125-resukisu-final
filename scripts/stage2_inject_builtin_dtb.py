@@ -1302,6 +1302,39 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             rpm_clk_c.write_text(rc_text, encoding="utf-8")
             print("[PASS] Patched drivers/clk/qcom/clk-smd-rpm.c (SLEEP_STATE=0 + pchm30_rpm_bus_set_screen_on standby scaler)")
 
+    # 7. v43 Critical Fix: Upstream Linux 6.12 msm/dpu recursive mutex self-deadlock on screen wake!
+    #    When 5e01000.display-controller runtime-suspends during screen-off sleep, waking the screen calls:
+    #      dpu_encoder_virt_atomic_enable() [locks dpu_enc->enc_lock]
+    #        -> dpu_encoder_resource_control() -> pm_runtime_get_sync() -> dpu_runtime_resume()
+    #          -> dpu_encoder_virt_runtime_resume() [locks dpu_enc->enc_lock AGAIN -> permanent D-state deadlock!]
+    #    Using mutex_trylock() in dpu_encoder_virt_runtime_resume() avoids recursive self-deadlock cleanly
+    #    (dpu_enc->enabled is false during atomic_enable/disable anyway and atomic_enable runs _enable_helper right after).
+    dpu_enc_c = kernel_dir / "drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c"
+    if dpu_enc_c.is_file():
+        de_text = dpu_enc_c.read_text(encoding="utf-8")
+        if "pchm30_dpu_deadlock_fix" not in de_text:
+            old_rr = (
+                "void dpu_encoder_virt_runtime_resume(struct drm_encoder *drm_enc)\n"
+                "{\n"
+                "\tstruct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);\n"
+                "\n"
+                "\tmutex_lock(&dpu_enc->enc_lock);\n"
+            )
+            new_rr = (
+                "void dpu_encoder_virt_runtime_resume(struct drm_encoder *drm_enc)\n"
+                "{\n"
+                "\tstruct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(drm_enc);\n"
+                "\n"
+                "\t/* pchm30_dpu_deadlock_fix: prevent recursive enc_lock deadlock from atomic_enable/disable -> pm_runtime_get_sync */\n"
+                "\tif (!mutex_trylock(&dpu_enc->enc_lock))\n"
+                "\t\treturn;\n"
+            )
+            if old_rr not in de_text:
+                raise SystemExit("[FATAL] Could not locate dpu_encoder_virt_runtime_resume() in dpu_encoder.c")
+            de_text = de_text.replace(old_rr, new_rr, 1)
+            dpu_enc_c.write_text(de_text, encoding="utf-8")
+            print("[PASS] Patched drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c (fixed recursive enc_lock wake deadlock)")
+
 
 def main() -> None:
     ap = argparse.ArgumentParser()

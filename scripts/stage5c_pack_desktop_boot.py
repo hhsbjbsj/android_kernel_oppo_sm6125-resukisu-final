@@ -225,10 +225,9 @@ on early-init
     setprop pm.dexopt.boot-after-mainline-update assume-verified
     # Route SurfaceFlinger RenderEngine AND app HWUI directly to Mesa Turnip Vulkan 1.3 (Adreno 610)!
     # Native Skia Vulkan (skiavk) bypasses slow ANGLE GLES->Vulkan translation for huge UI speedup & lower power.
-    # Adreno 610 Turnip GMEM mode (gmem) enables on-chip tile memory + hardware UBWC compression
-    # on internal render targets/FBOs/textures (while Gralloc exports linear DRM_FORMAT_MOD_LINEAR scanout
-    # buffers via magic_gmsm='gmsm', msm_flags=0), cutting Adreno 610 DDR bandwidth 2x-3x!
-    export TU_DEBUG gmem
+    # Adreno 610 Turnip GMEM mode (gmem,noubwc): fast on-chip tile memory, and noubwc is REQUIRED on
+    # Adreno 610 (without noubwc, linear AHardwareBuffer rendering produces blank/black output!).
+    export TU_DEBUG gmem,noubwc
     export FD_MESA_DEBUG noubwc
     setprop debug.stagefright.omx_default_rank 1000
     setprop debug.renderengine.backend skiavkthreaded
@@ -846,6 +845,7 @@ BIND_MOUNTS_TXT = """\
 /dev/hal612/empty.rc                /system/system_ext/etc/init/pchm30-fingerprint-bridge.rc
 /dev/hal612/empty.rc                /system/odm/etc/init/vendor.oplus.hardware.biometrics.fingerprint@2.1-service.rc
 /dev/hal612/empty.rc                /system/odm/etc/init/vendor.oplus.hardware.biometrics.fingerprintpay@1.0-service.rc
+/dev/hal612/empty.rc                /system/odm/etc/init/vendor.oplus.hardware.biometrics.face@1.0-service.rc
 """.encode("utf-8")
 
 

@@ -1133,19 +1133,16 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             cpufreq_c.write_text(cf_text, encoding="utf-8")
             print("[PASS] Patched qcom-cpufreq-hw.c LUT row-0 300MHz guard for PCHM30 Gold cluster CPU4..7")
 
-    # 6. v42 Standby Power Optimization: SM6125 SMD-RPM bus/interconnect dynamic screen-off scaling!
-    #    Upstream clk-smd-rpm.c hands off all 6 sm_qnoc_icc_clks (BIMC/LPDDR4X, SNOC, CNOC, MMRT, MMNRT, QUP)
-    #    at INT_MAX in BOTH ACTIVE_STATE and SLEEP_STATE, expecting an interconnect driver to lower them later.
-    #    Without an active SM6125 icc driver, LPDDR4X + NoCs + VDD_CX/VDD_MX stay pinned at max turbo 24/7!
-    #    Fix:
-    #      a) Vote 0 for QCOM_SMD_RPM_SLEEP_STATE on non-branch bus clocks so RPM drops rails on APSS sleep.
-    #      b) Export pchm30_rpm_bus_set_screen_on(bool on) called by panel-oppo-nt36525b-boe.c:
-    #         - Screen ON : INT_MAX (full LPDDR4X + MDP5 + GPU turbo bandwidth)
-    #         - Screen OFF: MMRT=0, MMNRT=0, BIMC=200MHz, SNOC=100MHz, CNOC=75MHz, QUP=19.2MHz
+    # 6. v44 Standby Power Optimization: SM6125 SMD-RPM SLEEP_STATE=0 handoff!
+    #    Upstream clk-smd-rpm.c hands off all non-branch bus/interconnect clocks (BIMC/LPDDR4X, SNOC, CNOC,
+    #    MMRT, MMNRT, QUP, etc.) at INT_MAX in BOTH ACTIVE_STATE and SLEEP_STATE.
+    #    Voting 0 for QCOM_SMD_RPM_SLEEP_STATE lets the Qualcomm RPM firmware drop bus/memory/rail votes
+    #    atomically in hardware whenever all 8 CPUs enter PSCI power collapse, and restore ACTIVE_STATE
+    #    atomically in hardware BEFORE waking any CPU (zero DPU/MMRT NoC race on screen wake!).
     rpm_clk_c = kernel_dir / "drivers/clk/qcom/clk-smd-rpm.c"
     if rpm_clk_c.is_file():
         rc_text = rpm_clk_c.read_text(encoding="utf-8")
-        if "pchm30_rpm_bus_set_screen_on" not in rc_text:
+        if "pchm30_sleep_state_zero" not in rc_text:
             old_handoff = (
                 "static int clk_smd_rpm_handoff(const struct clk_smd_rpm *r)\n"
                 "{\n"
@@ -1171,87 +1168,6 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                 "}\n"
             )
             new_handoff = (
-                "static bool pchm30_rpm_ready;\n"
-                "static int pchm30_bus_mode = 1;\n\n"
-                "static int pchm30_write_bus_khz(int res_type, int clk_id, u32 active_khz)\n"
-                "{\n"
-                "\tstruct clk_smd_rpm_req req = {\n"
-                "\t\t.key = cpu_to_le32(QCOM_RPM_SMD_KEY_RATE),\n"
-                "\t\t.nbytes = cpu_to_le32(sizeof(u32)),\n"
-                "\t\t.value = cpu_to_le32(active_khz),\n"
-                "\t};\n"
-                "\tstruct clk_smd_rpm_req sleep_req = {\n"
-                "\t\t.key = cpu_to_le32(QCOM_RPM_SMD_KEY_RATE),\n"
-                "\t\t.nbytes = cpu_to_le32(sizeof(u32)),\n"
-                "\t\t.value = cpu_to_le32(0),\n"
-                "\t};\n"
-                "\tint ret;\n\n"
-                "\tret = qcom_rpm_smd_write(rpmcc_smd_rpm, QCOM_SMD_RPM_ACTIVE_STATE,\n"
-                "\t\t\t\t res_type, clk_id, &req, sizeof(req));\n"
-                "\tif (ret)\n"
-                "\t\treturn ret;\n"
-                "\treturn qcom_rpm_smd_write(rpmcc_smd_rpm, QCOM_SMD_RPM_SLEEP_STATE,\n"
-                "\t\t\t\t  res_type, clk_id, &sleep_req, sizeof(sleep_req));\n"
-                "}\n\n"
-                "static int pchm30_apply_bus_mode_locked(int mode)\n"
-                "{\n"
-                "\tstatic const struct {\n"
-                "\t\tint res_type;\n"
-                "\t\tint clk_id;\n"
-                "\t\tu32 standby_khz;\n"
-                "\t} buses[] = {\n"
-                "\t\t{ QCOM_SMD_RPM_MEM_CLK,   0, 200000 }, /* BIMC (LPDDR4X) */\n"
-                "\t\t{ QCOM_SMD_RPM_BUS_CLK,   2, 100000 }, /* SNOC */\n"
-                "\t\t{ QCOM_SMD_RPM_BUS_CLK,   1,  75000 }, /* CNOC */\n"
-                "\t\t{ QCOM_SMD_RPM_MMAXI_CLK, 1,      0 }, /* MMRT (Display/Cam RT) */\n"
-                "\t\t{ QCOM_SMD_RPM_MMAXI_CLK, 0,      0 }, /* MMNRT (Multimedia NRT) */\n"
-                "\t\t{ QCOM_SMD_RPM_QUP_CLK,   0,  19200 }, /* QUP */\n"
-                "\t};\n"
-                "\tsize_t i;\n"
-                "\tint ret = 0;\n\n"
-                "\tif (!rpmcc_smd_rpm || !pchm30_rpm_ready)\n"
-                "\t\treturn 0;\n"
-                "\tfor (i = 0; i < ARRAY_SIZE(buses); i++) {\n"
-                "\t\tu32 rate = mode ? INT_MAX : buses[i].standby_khz;\n"
-                "\t\tint r = pchm30_write_bus_khz(buses[i].res_type, buses[i].clk_id, rate);\n"
-                "\t\tif (r && !ret)\n"
-                "\t\t\tret = r;\n"
-                "\t}\n"
-                "\tif (!ret) {\n"
-                "\t\tpchm30_bus_mode = mode ? 1 : 0;\n"
-                "\t\tpr_info(\"pchm30_rpm_bus: switched to %s mode (rc=%d)\\n\",\n"
-                "\t\t\tpchm30_bus_mode ? \"SCREEN_ON_TURBO\" : \"SCREEN_OFF_STANDBY\", ret);\n"
-                "\t} else {\n"
-                "\t\tpr_warn(\"pchm30_rpm_bus: mode=%d write failed (%d)\\n\", mode, ret);\n"
-                "\t}\n"
-                "\treturn ret;\n"
-                "}\n\n"
-                "void pchm30_rpm_bus_set_screen_on(bool on);\n"
-                "void pchm30_rpm_bus_set_screen_on(bool on)\n"
-                "{\n"
-                "\tint target = on ? 1 : 0;\n\n"
-                "\tmutex_lock(&rpm_smd_clk_lock);\n"
-                "\tif (pchm30_rpm_ready && pchm30_bus_mode != target)\n"
-                "\t\tpchm30_apply_bus_mode_locked(target);\n"
-                "\tmutex_unlock(&rpm_smd_clk_lock);\n"
-                "}\n"
-                "EXPORT_SYMBOL_GPL(pchm30_rpm_bus_set_screen_on);\n\n"
-                "static int pchm30_bus_mode_param_set(const char *val, const struct kernel_param *kp)\n"
-                "{\n"
-                "\tint mode = 1, ret;\n\n"
-                "\tret = kstrtoint(val, 0, &mode);\n"
-                "\tif (ret)\n"
-                "\t\treturn ret;\n"
-                "\tmutex_lock(&rpm_smd_clk_lock);\n"
-                "\tret = pchm30_apply_bus_mode_locked(mode ? 1 : 0);\n"
-                "\tmutex_unlock(&rpm_smd_clk_lock);\n"
-                "\treturn ret;\n"
-                "}\n\n"
-                "static const struct kernel_param_ops pchm30_bus_mode_ops = {\n"
-                "\t.set = pchm30_bus_mode_param_set,\n"
-                "\t.get = param_get_int,\n"
-                "};\n"
-                "module_param_cb(pchm30_bus_mode, &pchm30_bus_mode_ops, &pchm30_bus_mode, 0644);\n\n"
                 "static int clk_smd_rpm_handoff(const struct clk_smd_rpm *r)\n"
                 "{\n"
                 "\tint ret;\n"
@@ -1261,6 +1177,7 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                 "\t\t.value = cpu_to_le32(r->branch ? 1 : INT_MAX),\n"
                 "\t};\n"
                 "\tstruct clk_smd_rpm_req sleep_req = req;\n\n"
+                "\t/* pchm30_sleep_state_zero: let RPM drop bus/memory rails during APSS PSCI sleep */\n"
                 "\tif (!r->branch && of_machine_is_compatible(\"oppo,pchm30\"))\n"
                 "\t\tsleep_req.value = cpu_to_le32(0);\n\n"
                 "\tret = qcom_rpm_smd_write(rpmcc_smd_rpm, QCOM_SMD_RPM_ACTIVE_STATE,\n"
@@ -1280,27 +1197,8 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             if old_handoff not in rc_text:
                 raise SystemExit("[FATAL] Could not locate clk_smd_rpm_handoff() in drivers/clk/qcom/clk-smd-rpm.c")
             rc_text = rc_text.replace(old_handoff, new_handoff, 1)
-
-            old_probe_ret = (
-                "\treturn 0;\n"
-                "err:\n"
-                "\tdev_err(&pdev->dev, \"Error registering SMD clock driver (%d)\\n\", ret);\n"
-            )
-            new_probe_ret = (
-                "\tif (of_machine_is_compatible(\"oppo,pchm30\")) {\n"
-                "\t\tpchm30_rpm_ready = true;\n"
-                "\t\tdev_info(&pdev->dev, \"pchm30: SMD-RPM dynamic screen-off bus scaling armed\\n\");\n"
-                "\t}\n\n"
-                "\treturn 0;\n"
-                "err:\n"
-                "\tdev_err(&pdev->dev, \"Error registering SMD clock driver (%d)\\n\", ret);\n"
-            )
-            if old_probe_ret not in rc_text:
-                raise SystemExit("[FATAL] Could not locate probe return in drivers/clk/qcom/clk-smd-rpm.c")
-            rc_text = rc_text.replace(old_probe_ret, new_probe_ret, 1)
-
             rpm_clk_c.write_text(rc_text, encoding="utf-8")
-            print("[PASS] Patched drivers/clk/qcom/clk-smd-rpm.c (SLEEP_STATE=0 + pchm30_rpm_bus_set_screen_on standby scaler)")
+            print("[PASS] Patched drivers/clk/qcom/clk-smd-rpm.c (pchm30_sleep_state_zero: hardware-atomic RPM SLEEP_STATE=0)")
 
     # 7. v43 Critical Fix: Upstream Linux 6.12 msm/dpu recursive mutex self-deadlock on screen wake!
     #    When 5e01000.display-controller runtime-suspends during screen-off sleep, waking the screen calls:

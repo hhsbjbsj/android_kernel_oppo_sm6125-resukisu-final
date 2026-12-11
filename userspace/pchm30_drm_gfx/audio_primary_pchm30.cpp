@@ -292,6 +292,19 @@ static int out_set_format(struct audio_stream*, audio_format_t) { return -ENOSYS
 static int do_out_standby_locked(struct pchm30_stream_out* out) {
     if (out->standby) return 0;
     struct pchm30_audio_device* adev = out->adev;
+
+    // Anti-pop: soft-mute AW87339 PAs BEFORE closing PCM / tearing down WCD9375 DAC & I2S clocks!
+    pthread_mutex_lock(&adev->lock);
+    bool last_active = (adev->active_out_count <= 1);
+    if (last_active) {
+        struct mixer* m = ensure_mixer_locked(adev);
+        if (m) {
+            set_ctl_enum(m, "SpkrTop Mode", "Off");
+            set_ctl_enum(m, "SpkrBot Mode", "Off");
+        }
+    }
+    pthread_mutex_unlock(&adev->lock);
+
     if (out->pcm) {
         pcm_close(out->pcm);
         out->pcm = nullptr;
@@ -386,10 +399,14 @@ static int start_output_stream_locked(struct pchm30_stream_out* out) {
             : "RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia2";
         set_ctl_int(m, ctl, 1);
     }
-    if (out->devices != AUDIO_DEVICE_NONE) {
+    bool need_route = (adev->active_out_count == 0);
+    if (out->devices != AUDIO_DEVICE_NONE && out->devices != adev->out_device) {
         adev->out_device = out->devices;
+        need_route = true;
     }
-    apply_out_route_locked(adev, adev->out_device, true);
+    if (need_route) {
+        apply_out_route_locked(adev, adev->out_device, true);
+    }
     adev->active_out_count++;
     pthread_mutex_unlock(&adev->lock);
 
@@ -473,17 +490,18 @@ static int out_get_presentation_position(const struct audio_stream_out* s,
     uint64_t presented = out->frames_written;
     if (out->pcm && !out->standby) {
         unsigned int avail = 0;
-        if (pcm_get_htimestamp(out->pcm, &avail, timestamp) == 0) {
+        struct timespec hw_ts{};
+        if (pcm_get_htimestamp(out->pcm, &avail, &hw_ts) == 0) {
             unsigned int buf_frames = pcm_get_buffer_size(out->pcm);
             if (avail <= buf_frames) {
                 uint64_t kernel_delay = buf_frames - avail;
                 if (presented > kernel_delay) presented -= kernel_delay;
             }
-            *frames = presented;
-            pthread_mutex_unlock(&out->lock);
-            return 0;
         }
     }
+    // CRITICAL: Android AudioFlinger requires CLOCK_MONOTONIC timestamps!
+    // ALSA pcm_get_htimestamp() defaults to CLOCK_REALTIME (Unix epoch 2026 -> 57-year offset
+    // after NTP sync), which breaks Bilibili vertical short-video A/V sync & mutes audio tracks!
     clock_gettime(CLOCK_MONOTONIC, timestamp);
     *frames = presented;
     pthread_mutex_unlock(&out->lock);

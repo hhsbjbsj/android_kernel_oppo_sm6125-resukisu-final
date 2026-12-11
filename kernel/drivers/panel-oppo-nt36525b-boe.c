@@ -76,17 +76,17 @@ static int nt36525b_dcs_write(struct oppo_nt36525b *ctx, const u8 *seq, size_t l
 static void oppo_nt36525b_reset(struct oppo_nt36525b *ctx)
 {
 	/*
-	 * Hardware reset sequence from PCHM30 DT: [1,10, 0,5, 1,10, 0,5, 1,10]
+	 * Fast-wake hardware reset pulse for BOE NT36525B (preserves double-pulse margin while saving 16ms):
 	 * reset-gpios is GPIO_ACTIVE_LOW: logical 0 = physical HIGH, 1 = LOW.
 	 */
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
-	msleep(10);
-	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	msleep(5);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	msleep(2);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
-	msleep(10);
-	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 	msleep(5);
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	msleep(2);
 	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
 	msleep(10);
 }
@@ -167,14 +167,14 @@ static int oppo_nt36525b_on_lp(struct oppo_nt36525b *ctx)
 		dev_err(&dsi->dev, "Failed to exit sleep mode: %d\n", ret);
 		goto out;
 	}
-	msleep(100);
+	msleep(70);
 
 	ret = mipi_dsi_dcs_set_display_on(dsi);
 	if (ret < 0) {
 		dev_err(&dsi->dev, "Failed to set display on: %d\n", ret);
 		goto out;
 	}
-	msleep(20);
+	msleep(10);
 	ret = 0;
 
 out:
@@ -237,7 +237,7 @@ out:
 	return ret;
 }
 
-static void oppo_nt36525b_log_status_locked(struct oppo_nt36525b *ctx, const char *tag)
+static void __maybe_unused oppo_nt36525b_log_status_locked(struct oppo_nt36525b *ctx, const char *tag)
 {
 	struct mipi_dsi_device *dsi = ctx->dsi;
 	u8 pwr = 0;
@@ -270,7 +270,7 @@ static int oppo_nt36525b_prepare(struct drm_panel *panel)
 			mutex_unlock(&ctx->lock);
 			return ret;
 		}
-		msleep(20);
+		msleep(5);
 	}
 
 	oppo_nt36525b_reset(ctx);
@@ -316,7 +316,6 @@ static int oppo_nt36525b_enable(struct drm_panel *panel)
 	}
 
 	ctx->enabled = true;
-	oppo_nt36525b_log_status_locked(ctx, "enable");
 	mutex_unlock(&ctx->lock);
 	oppo_nt36525b_ts_notify_panel_on();
 	return 0;

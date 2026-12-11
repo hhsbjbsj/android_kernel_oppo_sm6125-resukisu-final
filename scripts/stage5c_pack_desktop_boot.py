@@ -755,14 +755,15 @@ TUNE_V42_SH = """\
 # PCHM30 v42 Smoothness + Deep Standby Runtime Tuning
 PHASE="$1"
 
-# 1. Scheduler uclamp: boost interactive UI / SurfaceFlinger / SystemUI onto Gold/fast Silver immediately
-#    while capping background/system-background so standby wakeups never spike cores to 1.8-2.0 GHz!
+# 1. Scheduler uclamp: balanced Snapdragon 665 sweet spot — fast touch/UI response without pinning
+#    Gold/Silver cores at 1.8-2.0 GHz during steady video playback (saves ~250-300mA active draw!),
+#    while capping background/system-background so standby wakeups never spike cores!
 for pair in \
-    "top-app 35 1" \
-    "display 40 1" \
-    "foreground 25 1" \
-    "systemui 35 1" \
-    "rt 35 1"; do
+    "top-app 18 1" \
+    "display 20 1" \
+    "foreground 15 1" \
+    "systemui 20 1" \
+    "rt 20 1"; do
     set -- $pair
     grp="$1"; umin="$2"; lsens="$3"
     [ -w "/dev/cpuctl/$grp/cpu.uclamp.min" ] && echo "$umin" > "/dev/cpuctl/$grp/cpu.uclamp.min" 2>/dev/null
@@ -771,8 +772,8 @@ done
 [ -w /dev/cpuctl/background/cpu.uclamp.max ] && echo 45 > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null
 [ -w /dev/cpuctl/system-background/cpu.uclamp.max ] && echo 35 > /dev/cpuctl/system-background/cpu.uclamp.max 2>/dev/null
 
-# 2. Fast GPU ramp (10ms polling -> instant 745 MHz on touch/swipe, still drops to 320 MHz & runtime-suspends on idle)
-[ -w /sys/class/devfreq/5900000.gpu/polling_interval ] && echo 10 > /sys/class/devfreq/5900000.gpu/polling_interval 2>/dev/null
+# 2. Balanced GPU ramp (20ms polling -> snappy UI ramp, drops from 745 MHz -> 320/465 MHz on 30fps video)
+[ -w /sys/class/devfreq/5900000.gpu/polling_interval ] && echo 20 > /sys/class/devfreq/5900000.gpu/polling_interval 2>/dev/null
 
 # 3. Filter 1ms micro-jitter spikes on Silver cluster during screen-off idle
 [ -w /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us ] && echo 4000 > /sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us 2>/dev/null

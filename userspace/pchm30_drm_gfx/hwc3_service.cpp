@@ -565,15 +565,13 @@ class DrmDisplay {
 
         if (need_modeset_) {
             need_modeset_ = false;
-            // Wait 3 VBlanks (~50ms) after modeset so the BOE NT36525B panel exits sleep cleanly
-            // and the first rendered frame is fully latched before turning on the backlight.
-            for (int v = 0; v < 3; ++v) {
-                drmVBlank vbl{};
-                vbl.request.type = static_cast<drmVBlankSeqType>(
-                    DRM_VBLANK_RELATIVE | (crtc_index_ == 1 ? DRM_VBLANK_SECONDARY : 0));
-                vbl.request.sequence = 1;
-                drmWaitVBlank(drm_fd_, &vbl);
-            }
+            // Wait 1 VBlank (~16.7ms) after synchronous modeset so the first clean frame
+            // is latched before turning on backlight (cuts wake latency by 33ms vs 3 VBlanks!).
+            drmVBlank vbl{};
+            vbl.request.type = static_cast<drmVBlankSeqType>(
+                DRM_VBLANK_RELATIVE | (crtc_index_ == 1 ? DRM_VBLANK_SECONDARY : 0));
+            vbl.request.sequence = 1;
+            drmWaitVBlank(drm_fd_, &vbl);
             float bl = (last_brightness_ > 0.0f) ? last_brightness_ : 0.85f;
             setBrightnessLocked(bl, /*allow_during_modeset=*/true);
             ALOGI("DRM atomic modeset succeeded! (%ux%u@60Hz fb=%u bl=%.2f)",

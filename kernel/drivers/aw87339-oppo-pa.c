@@ -88,8 +88,9 @@ static const u8 *aw87339_get_cfg(const struct aw87339_priv *aw, unsigned int mod
 static void aw87339_hw_off_locked(struct aw87339_priv *aw)
 {
 	if (aw->hw_enabled) {
+		/* Soft-mute first and allow Class-K boost rail to discharge cleanly (anti-pop) */
 		i2c_smbus_write_byte_data(aw->client, AW87339_REG_SYSCTRL, 0x00);
-		usleep_range(500, 1000);
+		msleep(12);
 	}
 	if (aw->reset_gpio)
 		gpiod_set_value_cansleep(aw->reset_gpio, 0);
@@ -107,12 +108,15 @@ static int aw87339_hw_on_locked(struct aw87339_priv *aw, unsigned int mode)
 	}
 
 	if (!aw->hw_enabled) {
+		/* Allow WCD9375 analog coupling caps to settle before unmuting AW87339 (anti-pop) */
+		msleep(15);
 		if (aw->reset_gpio) {
 			gpiod_set_value_cansleep(aw->reset_gpio, 0);
 			usleep_range(1000, 1500);
 			gpiod_set_value_cansleep(aw->reset_gpio, 1);
 			usleep_range(2000, 2500);
 		}
+		i2c_smbus_write_byte_data(aw->client, AW87339_REG_SYSCTRL, 0x00);
 	}
 
 	/* Program mode/boost/gain/AGC registers 0x02..0x0a before enabling SYSCTRL (0x01) */

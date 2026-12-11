@@ -60,7 +60,7 @@
 #define PMI632_POLL_INTERVAL_MS		5000
 #define PMI632_BATT_DESIGN_UAH		4906000LL /* Factory SDI 5000mAh design */
 #define PMI632_BATT_FULL_UAH		4710000LL /* Factory learned full */
-#define PMI632_R_INT_MOHM		280LL     /* Live stock 4.14 bms/resistance = 292 mOhm */
+#define PMI632_R_INT_MOHM		310LL     /* Loaded cell + trace ESR (prevents active load sag error) */
 
 struct pmi632_batt {
 	struct device *dev;
@@ -351,22 +351,24 @@ static void pmi632_update_gauge_locked(struct pmi632_batt *pb)
 		pb->soc_milli += delta_milli;
 	}
 
-	/* 2. Gentle OCV drift fusion (skipped during 15s plug/unplug transient) */
+	/* 2. Gentle OCV drift fusion (ONLY when near-idle <350mA so active load voltage sag
+	 *    never triggers fake 1%/min SOC drops; under active load pure Coulomb counting rules!) */
 	if (st == POWER_SUPPLY_STATUS_FULL) {
 		if (pb->soc_milli < 100000)
 			pb->soc_milli += 500;
 	} else if (pb->usb_transient_ticks == 0) {
 		s64 err = ocv_soc_milli - pb->soc_milli;
+		bool near_idle = (abs(ibat_ua) < 350000);
 
-		/*
-		 * Normally fuse only in the physically consistent direction so plugging/unplugging
-		 * never causes sudden jumps. Also allow very gentle catch-up if drift exceeds 15%
-		 * (e.g., after waking from long idle or weak-USB charging).
-		 */
-		if ((st == POWER_SUPPLY_STATUS_CHARGING && err > 0) ||
-		    (st == POWER_SUPPLY_STATUS_DISCHARGING && err < 0) ||
-		    err > 15000 || err < -15000) {
-			s64 corr = clamp_t(s64, div_s64(err, 24), -250LL, 250LL);
+		if (near_idle &&
+		    ((st == POWER_SUPPLY_STATUS_CHARGING && err > 0) ||
+		     (st == POWER_SUPPLY_STATUS_DISCHARGING && err < 0))) {
+			s64 corr = clamp_t(s64, div_s64(err, 120), -50LL, 50LL);
+
+			pb->soc_milli += corr;
+		} else if (err > 18000 || err < -18000) {
+			/* Large drift safety catch-up (very gentle, max 0.3%/min) */
+			s64 corr = clamp_t(s64, div_s64(err, 240), -25LL, 25LL);
 
 			pb->soc_milli += corr;
 		}

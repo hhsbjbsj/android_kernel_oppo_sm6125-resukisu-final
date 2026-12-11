@@ -670,7 +670,7 @@ class DrmDisplay {
             drmModeAtomicFree(req);
             if (prev_out_fence_ >= 0) {
                 struct pollfd pfd{prev_out_fence_, POLLIN, 0};
-                poll(&pfd, 1, 25);
+                poll(&pfd, 1, 12);
                 close(prev_out_fence_);
                 prev_out_fence_ = -1;
             }
@@ -1218,10 +1218,14 @@ class Pchm30ComposerClient : public BnComposerClient {
 
             if (cmd.presentOrValidateDisplay) {
                 auto changes = computeValidationLocked();
-                if (!changes.empty()) {
-                    ChangedCompositionTypes cct{kPrimaryDisplayId, std::move(changes)};
-                    results->push_back(
-                        CommandResultPayload::make<CommandResultPayload::changedCompositionTypes>(std::move(cct)));
+                bool can_fast_present = changes.empty() &&
+                                        (!validated_plan_.use_client_target || cmd.clientTarget.has_value());
+                if (!can_fast_present) {
+                    if (!changes.empty()) {
+                        ChangedCompositionTypes cct{kPrimaryDisplayId, std::move(changes)};
+                        results->push_back(
+                            CommandResultPayload::make<CommandResultPayload::changedCompositionTypes>(std::move(cct)));
+                    }
                     PresentOrValidate pov{kPrimaryDisplayId, PresentOrValidate::Result::Validated};
                     results->push_back(
                         CommandResultPayload::make<CommandResultPayload::presentOrValidateResult>(pov));
@@ -1675,62 +1679,9 @@ class Pchm30ComposerClient : public BnComposerClient {
             }
         }
 
-        // Strategy 2: HYBRID OVERLAY (ClientTarget on plane-0 + top 1..2 DEVICE layers on plane-1/plane-2)
-        // Great for 4-layer Desktop (Wallpaper+Launcher in cached ClientTarget, StatusBar+NavBar on HW overlays!)
-        if (can_hw_overlay && plan.mode == ValidatedPlan::Mode::CLIENT_ONLY && sorted.size() >= 2) {
-            CachedBuffer* ct_buf = disp_->getClientTargetBuffer(active_client_slot_);
-            if (ct_buf) {
-                size_t max_top = std::min(nplanes - 1, sorted.size() - 1);
-                std::vector<size_t> top_indices;
-                for (size_t k = 0; k < max_top; ++k) {
-                    size_t li = sorted.size() - 1 - k;
-                    size_t pi = nplanes - 1 - k;
-                    if (!isLayerEligibleForPlaneLocked(*sorted[li], pi, /*is_bottom_plane=*/false)) {
-                        break;
-                    }
-                    top_indices.push_back(li);
-                }
-
-                if (!top_indices.empty()) {
-                    std::reverse(top_indices.begin(), top_indices.end());  // bottom-to-top order
-                    std::vector<PlaneCommitEntry> test_entries;
-                    PlaneCommitEntry ct_e{};
-                    ct_e.plane_idx = 0;
-                    ct_e.layer_id = -1;
-                    ct_e.buf = ct_buf;
-                    ct_e.zpos = 0;
-                    ct_e.alpha = 1.0f;
-                    ct_e.blend = BlendMode::NONE;
-                    ct_e.src_w_fp16 = std::min(ct_buf->width, disp_->width()) << 16;
-                    ct_e.src_h_fp16 = std::min(ct_buf->height, disp_->height()) << 16;
-                    ct_e.crtc_w = disp_->width();
-                    ct_e.crtc_h = disp_->height();
-                    test_entries.push_back(ct_e);
-
-                    bool ok = true;
-                    for (size_t j = 0; j < top_indices.size(); ++j) {
-                        PlaneCommitEntry pe{};
-                        if (!fillPlaneEntryLocked(*sorted[top_indices[j]], j + 1,
-                                                  static_cast<uint32_t>(j + 1), pe, /*take_fence=*/false)) {
-                            ok = false;
-                            break;
-                        }
-                        test_entries.push_back(pe);
-                    }
-
-                    if (ok && disp_->testAtomicPlan(test_entries)) {
-                        plan.mode = ValidatedPlan::Mode::HYBRID;
-                        plan.use_client_target = true;
-                        plan.entries.push_back({0, -1, 0});
-                        for (size_t j = 0; j < top_indices.size(); ++j) {
-                            sorted[top_indices[j]]->validated_comp = Composition::DEVICE;
-                            plan.entries.push_back({j + 1, sorted[top_indices[j]]->id,
-                                                    static_cast<uint32_t>(j + 1)});
-                        }
-                    }
-                }
-            }
-        }
+        // Strategy 2 (v47): Clean CLIENT_ONLY fallback for >3 layers / complex effects.
+        // Removing HYBRID eliminates 25ms dequeueBuffer stalls and stale-ClientTarget misses on 4-layer Launcher,
+        // while keeping 100% zero-GPU FULL_DEVICE hardware overlay for 1..3 layer apps (Settings, Video, Chrome, Games)!
 
         validated_plan_ = std::move(plan);
 

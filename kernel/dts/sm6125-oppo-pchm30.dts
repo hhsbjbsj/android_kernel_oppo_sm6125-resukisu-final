@@ -178,6 +178,21 @@
 		regulator-boot-on;
 	};
 
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&vol_down_n>;
+
+		key-volume-down {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&pm6125_gpios 5 GPIO_ACTIVE_LOW>;
+			debounce-interval = <15>;
+			linux,can-disable;
+			wakeup-source;
+		};
+	};
+
 	wcd937x: audio-codec {
 		compatible = "qcom,wcd9370-codec";
 		pinctrl-names = "default";
@@ -305,8 +320,19 @@
 };
 
 &pon_resin {
-	linux,code = <KEY_VOLUMEDOWN>;
+	/* Verified against stock OPPO 19021 (0x4a4d) DTBO: RESIN is physical Volume UP, pm6125 gpio5 is Volume DOWN */
+	linux,code = <KEY_VOLUMEUP>;
 	status = "okay";
+};
+
+&pm6125_gpios {
+	vol_down_n: vol-down-n-state {
+		pins = "gpio5";
+		function = "normal";
+		power-source = <0>;
+		bias-pull-up;
+		input-enable;
+	};
 };
 
 &pm6125_rtc {

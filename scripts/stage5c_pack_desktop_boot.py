@@ -255,16 +255,16 @@ on early-init
     setprop persist.graphics.egl angle
     setprop debug.hwui.renderer skiagl
     setprop ro.hwui.use_vulkan false
-    # v48/v49 60 FPS Pipelining + Calibrated Phase Durations:
-    # Eliminates AOSP's uncalibrated 1ms SF phase offset (which caused 32.3ms pipeline latency
-    # and 600 High Input Latency events on Launcher) by letting app draw complete before SF wakes!
+    # v50 True 1-Frame (16.5ms) 60Hz SF Pipeline:
+    # late.sf (7.5ms) + late.app (9.0ms) = 16.5ms < 16.67ms -> app wakes right at VSync+0.17ms
+    # (zero input wait!), finishes 3-8ms GPU draw, and SF latches SAME FRAME at VSync+9.17ms!
     setprop debug.sf.use_phase_offsets_as_durations 1
-    setprop debug.sf.late.sf.duration 10500000
-    setprop debug.sf.late.app.duration 16600000
-    setprop debug.sf.early.sf.duration 13500000
-    setprop debug.sf.early.app.duration 16600000
-    setprop debug.sf.earlyGl.sf.duration 13500000
-    setprop debug.sf.earlyGl.app.duration 16600000
+    setprop debug.sf.late.sf.duration 7500000
+    setprop debug.sf.late.app.duration 9000000
+    setprop debug.sf.early.sf.duration 10500000
+    setprop debug.sf.early.app.duration 10500000
+    setprop debug.sf.earlyGl.sf.duration 11500000
+    setprop debug.sf.earlyGl.app.duration 10500000
     setprop debug.sf.hwc.min.duration 1700000
     setprop ro.surface_flinger.set_touch_timer_ms 200
     setprop ro.surface_flinger.set_idle_timer_ms 800
@@ -277,8 +277,12 @@ on early-init
     setprop ro.surface_flinger.prime_shader_cache 1
     setprop persist.onetrace.enable 0
     setprop persist.sys.oplus.trace.enable 0
+    setprop persist.sys.oplus.wifi.fulldump.enable 0
+    setprop sys.oplus.wifi.dump.enable 0
+    setprop sys.oplus.wifi.dump.needupload 0
     setprop persist.sys.wallpaperanimation.enable false
-    setprop persist.sys.oplus.anim_level 0
+    # v50: Keep native ColorOS anim_level=1 so Stacked Recents (堆叠后台) stays enabled!
+    setprop persist.sys.oplus.anim_level 1
     setprop ro.surface_flinger.use_color_management false
     setprop ro.surface_flinger.supports_background_blur 0
     setprop ro.oplus.vfx.instance.enable 0
@@ -793,9 +797,9 @@ echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
         settings put global ble_scan_always_enabled 0 2>/dev/null
         settings put global cached_apps_freezer enabled 2>/dev/null
         settings put global device_idle_constants "light_after_inactive_to=60000,light_pre_idle_to=30000,light_idle_to=300000,light_max_idle_to=1800000,inactive_to=300000,sensing_to=0,locating_to=0,motion_inactive_to=60000,idle_after_inactive_to=300000" 2>/dev/null
-        echo "[pchm30_v49_postboot] locked swappiness=60 ra=128 blurs=1 anim=0.75 doze=fast freezer=on" > /dev/kmsg
+        echo "[pchm30_v50_postboot] locked swappiness=60 ra=128 blurs=1 anim=0.75 anim_level=1 doze=fast freezer=on" > /dev/kmsg
         sleep 6
-        for pkg in com.android.systemui com.android.launcher com.android.settings tv.danmaku.bili; do
+        for pkg in com.android.systemui com.android.launcher com.android.settings; do
             if pm path "$pkg" >/dev/null 2>&1 && ! dumpsys package "$pkg" 2>/dev/null | grep -q 'status=speed\]'; then
                 cmd package compile -m speed "$pkg" >/dev/null 2>&1
             fi
@@ -852,9 +856,9 @@ TUNE_V42_SH = """\
 # PCHM30 v48 Interrupt-Smoothness + Low-Power Architecture Runtime Tuning
 PHASE="$1"
 
-# 1. Balanced RT uclamp floor: 224 (~22%) — snappy SurfaceFlinger/SystemUI without pinning Gold cores
-#    at the 2.016 GHz voltage cliff during steady scrolling or video!
-[ -w /proc/sys/kernel/sched_util_clamp_min_rt_default ] && echo 224 > /proc/sys/kernel/sched_util_clamp_min_rt_default 2>/dev/null
+# 1. Lean RT uclamp floor: 160 (~15.6%) — saves active power on idle SF/audio ticks while
+#    HWC3 event-driven nt36525b touch-boost surges top-app=32 + 2.016GHz + 745MHz GPU on touch!
+[ -w /proc/sys/kernel/sched_util_clamp_min_rt_default ] && echo 160 > /proc/sys/kernel/sched_util_clamp_min_rt_default 2>/dev/null
 [ -w /proc/sys/kernel/sched_schedstats ] && echo 0 > /proc/sys/kernel/sched_schedstats 2>/dev/null
 
 # 2. Ensure persistent world-writable sticky Mesa Turnip IR3 shader cache dir exists
@@ -862,15 +866,16 @@ mkdir -p /data/mesa_cache 2>/dev/null
 chmod 1777 /data/mesa_cache 2>/dev/null
 
 # 3. Scheduler uclamp across Android + ColorOS cgroups:
-#    - display/systemui/touch/rt get crisp responsiveness without turbo-pinning
+#    - steady-state top-app/foreground stay lean (6/4) for low video/reading power;
+#      HWC3 PowerController dynamically surges top-app -> 32 on real finger touch!
 #    - ALL ColorOS background/telemetry cgroups strictly capped to Silver cores!
 for pair in \
-    "top-app 20 1" \
-    "foreground 14 1" \
-    "display 25 1" \
-    "systemui 26 1" \
-    "touch 28 1" \
-    "rt 24 1"; do
+    "top-app 6 1" \
+    "foreground 4 1" \
+    "display 22 1" \
+    "systemui 24 1" \
+    "touch 30 1" \
+    "rt 20 1"; do
     set -- $pair
     grp="$1"; umin="$2"; lsens="$3"
     [ -w "/dev/cpuctl/$grp/cpu.uclamp.min" ] && echo "$umin" > "/dev/cpuctl/$grp/cpu.uclamp.min" 2>/dev/null

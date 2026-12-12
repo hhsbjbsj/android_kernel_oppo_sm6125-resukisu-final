@@ -58,10 +58,12 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/input.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <time.h>
@@ -1438,43 +1440,221 @@ class Pchm30ComposerClient : public BnComposerClient {
     ScopedAStatus setDisplayedContentSamplingEnabled(int64_t, bool, FormatColorComponent, int64_t) override {
         return make_hwc_error(EX_UNSUPPORTED, "unsupported");
     }
-    static void writeSysfsStr(const char* path, const char* val) {
-        int fd = open(path, O_WRONLY | O_CLOEXEC);
-        if (fd >= 0) {
-            (void)write(fd, val, strlen(val));
-            close(fd);
-        }
-    }
+    enum class PowerProfile {
+        SCREEN_OFF,
+        SCREEN_ON_IDLE,
+        TOUCH_BOOST,
+    };
 
-    static void applyScreenPowerProfile(bool on) {
-        if (on) {
-            // Instant active smoothness profile BEFORE first wake frame renders (0ms latency)
-            writeSysfsStr("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "2016000");
-            writeSysfsStr("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "1804800");
-            writeSysfsStr("/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us", "2000");
-            writeSysfsStr("/sys/class/devfreq/5900000.gpu/max_freq", "745000000");
-            writeSysfsStr("/dev/cpuctl/top-app/cpu.uclamp.min", "20");
-            writeSysfsStr("/dev/cpuctl/foreground/cpu.uclamp.min", "14");
-            writeSysfsStr("/dev/cpuctl/background/cpu.uclamp.max", "35");
-            writeSysfsStr("/dev/cpuctl/system-background/cpu.uclamp.max", "25");
-        } else {
-            // Zero-polling ultra-low-power standby profile when display is OFF:
-            // caps background Gold-core wake spikes & locks GPU to 320 MHz low_svs!
-            writeSysfsStr("/dev/cpuctl/top-app/cpu.uclamp.min", "0");
-            writeSysfsStr("/dev/cpuctl/foreground/cpu.uclamp.min", "0");
-            writeSysfsStr("/dev/cpuctl/background/cpu.uclamp.max", "15");
-            writeSysfsStr("/dev/cpuctl/system-background/cpu.uclamp.max", "15");
-            writeSysfsStr("/sys/class/devfreq/5900000.gpu/max_freq", "320000000");
-            writeSysfsStr("/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us", "10000");
-            writeSysfsStr("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "1113600");
-            writeSysfsStr("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "1324800");
+    class PowerController {
+      public:
+        static PowerController& instance() {
+            static PowerController inst;
+            return inst;
         }
-    }
+
+        void startOnce() {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (started_) return;
+            started_ = true;
+            wake_efd_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+            // Start in TOUCH_BOOST for snappy boot/unlock, then decay to SCREEN_ON_IDLE
+            boost_deadline_ms_ = monoMs() + 1500;
+            applyLocked(PowerProfile::TOUCH_BOOST, true);
+            std::thread([this]() { loop(); }).detach();
+        }
+
+        void setDisplayPower(bool on) {
+            std::lock_guard<std::mutex> lk(mu_);
+            display_on_ = on;
+            if (on) {
+                boost_deadline_ms_ = monoMs() + 600;
+                applyLocked(PowerProfile::TOUCH_BOOST, true);
+            } else {
+                boost_deadline_ms_ = 0;
+                applyLocked(PowerProfile::SCREEN_OFF, true);
+            }
+            notifyLocked();
+        }
+
+      private:
+        static int64_t monoMs() {
+            struct timespec ts{};
+            clock_gettime(CLOCK_MONOTONIC, &ts);
+            return static_cast<int64_t>(ts.tv_sec) * 1000LL + (ts.tv_nsec / 1000000LL);
+        }
+
+        static void writeSysfs(const char* path, const char* val) {
+            int fd = open(path, O_WRONLY | O_CLOEXEC);
+            if (fd >= 0) {
+                (void)write(fd, val, strlen(val));
+                close(fd);
+            }
+        }
+
+        static int openTouchDevice() {
+            char path[64];
+            char name[128];
+            for (int i = 0; i < 16; ++i) {
+                snprintf(path, sizeof(path), "/dev/input/event%d", i);
+                int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+                if (fd < 0) continue;
+                memset(name, 0, sizeof(name));
+                if (ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) >= 0) {
+                    if (strstr(name, "nt36525b") || strstr(name, "touch") || strstr(name, "ts")) {
+                        ALOGI("PowerController: bound event-driven touch-boost to %s (%s)", path, name);
+                        return fd;
+                    }
+                }
+                close(fd);
+            }
+            return -1;
+        }
+
+        void notifyLocked() {
+            if (wake_efd_ >= 0) {
+                uint64_t v = 1;
+                (void)write(wake_efd_, &v, sizeof(v));
+            }
+        }
+
+        void applyLocked(PowerProfile p, bool force = false) {
+            if (!force && p == current_) return;
+            current_ = p;
+            if (p == PowerProfile::TOUCH_BOOST) {
+                // Full burst ONLY while finger is touching (or within 500ms of finger lift / screen wake):
+                // max GPU 745MHz (pre-warmed at 465MHz SVS) + full 2.016GHz Gold + top-app uclamp=32!
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "2016000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "1804800");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us", "1000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us", "2000");
+                writeSysfs("/sys/class/devfreq/5900000.gpu/max_freq", "745000000");
+                writeSysfs("/sys/class/devfreq/5900000.gpu/min_freq", "465000000");
+                writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "32");
+                writeSysfs("/dev/cpuctl/foreground/cpu.uclamp.min", "14");
+                writeSysfs("/dev/cpuctl/background/cpu.uclamp.max", "30");
+                writeSysfs("/dev/cpuctl/system-background/cpu.uclamp.max", "20");
+            } else if (p == PowerProfile::SCREEN_ON_IDLE) {
+                // Steady non-touch (watching Bilibili, reading, idle UI):
+                // clamps msm_devfreq_active() 745MHz NOM spike down to 465MHz SVS (~50% GPU power cut!)
+                // and keeps Gold cores off 1.80/2.016GHz voltage cliffs (~35% CPU power cut)!
+                writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "6");
+                writeSysfs("/dev/cpuctl/foreground/cpu.uclamp.min", "4");
+                writeSysfs("/dev/cpuctl/background/cpu.uclamp.max", "25");
+                writeSysfs("/dev/cpuctl/system-background/cpu.uclamp.max", "20");
+                writeSysfs("/sys/class/devfreq/5900000.gpu/min_freq", "320000000");
+                writeSysfs("/sys/class/devfreq/5900000.gpu/max_freq", "465000000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us", "6000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us", "4000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "1536000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "1804800");
+            } else {
+                // Screen-OFF standby: ultra-low SVS caps & zero uclamp floor!
+                writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "0");
+                writeSysfs("/dev/cpuctl/foreground/cpu.uclamp.min", "0");
+                writeSysfs("/dev/cpuctl/background/cpu.uclamp.max", "12");
+                writeSysfs("/dev/cpuctl/system-background/cpu.uclamp.max", "12");
+                writeSysfs("/sys/class/devfreq/5900000.gpu/min_freq", "320000000");
+                writeSysfs("/sys/class/devfreq/5900000.gpu/max_freq", "320000000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us", "15000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us", "10000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "902400");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "1017600");
+            }
+        }
+
+        void loop() {
+            int ts_fd = -1;
+            int retries = 0;
+            struct input_event evs[32];
+            while (true) {
+                if (ts_fd < 0 && retries < 30) {
+                    ts_fd = openTouchDevice();
+                    if (ts_fd < 0) retries++;
+                }
+
+                int timeout_ms = -1;
+                {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    if (display_on_ && current_ == PowerProfile::TOUCH_BOOST) {
+                        int64_t rem = boost_deadline_ms_ - monoMs();
+                        if (rem <= 0) {
+                            applyLocked(PowerProfile::SCREEN_ON_IDLE);
+                            timeout_ms = -1;
+                        } else {
+                            timeout_ms = static_cast<int>(rem);
+                        }
+                    }
+                }
+                if (ts_fd < 0 && retries < 30 && (timeout_ms < 0 || timeout_ms > 1000)) {
+                    timeout_ms = 1000;
+                }
+
+                struct pollfd pfds[2]{};
+                nfds_t nfds = 0;
+                int efd_idx = -1;
+                int ts_idx = -1;
+                if (wake_efd_ >= 0) {
+                    efd_idx = static_cast<int>(nfds);
+                    pfds[nfds].fd = wake_efd_;
+                    pfds[nfds].events = POLLIN;
+                    nfds++;
+                }
+                if (ts_fd >= 0) {
+                    ts_idx = static_cast<int>(nfds);
+                    pfds[nfds].fd = ts_fd;
+                    pfds[nfds].events = POLLIN;
+                    nfds++;
+                }
+
+                if (nfds == 0) {
+                    usleep(500000);
+                    continue;
+                }
+
+                int rc = poll(pfds, nfds, timeout_ms);
+                if (rc < 0) {
+                    if (errno == EINTR) continue;
+                    usleep(100000);
+                    continue;
+                }
+
+                if (efd_idx >= 0 && (pfds[efd_idx].revents & POLLIN)) {
+                    uint64_t dummy = 0;
+                    while (read(wake_efd_, &dummy, sizeof(dummy)) > 0) {}
+                }
+
+                if (ts_idx >= 0 && (pfds[ts_idx].revents & POLLIN)) {
+                    bool got_touch = false;
+                    while (true) {
+                        ssize_t n = read(ts_fd, evs, sizeof(evs));
+                        if (n <= 0) break;
+                        got_touch = true;
+                    }
+                    if (got_touch) {
+                        std::lock_guard<std::mutex> lk(mu_);
+                        if (display_on_) {
+                            boost_deadline_ms_ = monoMs() + 500;
+                            applyLocked(PowerProfile::TOUCH_BOOST);
+                        }
+                    }
+                }
+            }
+        }
+
+        std::mutex mu_;
+        bool started_ = false;
+        bool display_on_ = true;
+        PowerProfile current_ = PowerProfile::TOUCH_BOOST;
+        int64_t boost_deadline_ms_ = 0;
+        int wake_efd_ = -1;
+    };
 
     ScopedAStatus setPowerMode(int64_t display, PowerMode mode) override {
         if (display != kPrimaryDisplayId) return make_hwc_error(EX_BAD_DISPLAY, "bad display");
         bool on = (mode != PowerMode::OFF);
-        if (on) applyScreenPowerProfile(true);
+        PowerController::instance().startOnce();
+        if (on) PowerController::instance().setDisplayPower(true);
         disp_->setPower(on);
         if (!on) {
             {
@@ -1482,7 +1662,7 @@ class Pchm30ComposerClient : public BnComposerClient {
                 prev_device_layer_ids_.clear();
                 stable_hw_frames_ = 0;
             }
-            applyScreenPowerProfile(false);
+            PowerController::instance().setDisplayPower(false);
         }
         return ScopedAStatus::ok();
     }

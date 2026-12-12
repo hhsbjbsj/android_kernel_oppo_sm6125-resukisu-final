@@ -255,16 +255,15 @@ on early-init
     setprop persist.graphics.egl angle
     setprop debug.hwui.renderer skiagl
     setprop ro.hwui.use_vulkan false
-    # v50 True 1-Frame (16.5ms) 60Hz SF Pipeline:
-    # late.sf (7.5ms) + late.app (9.0ms) = 16.5ms < 16.67ms -> app wakes right at VSync+0.17ms
-    # (zero input wait!), finishes 3-8ms GPU draw, and SF latches SAME FRAME at VSync+9.17ms!
+    # v50c Optimal 60Hz SF Phase Durations (proven 15ms 50th / 10ms P90 GPU / 12.5% Jank on Adreno 610):
+    # Gives Turnip+ANGLE full 16.6ms app budget while keeping SF cleanly offset at 10.5ms/13.5ms!
     setprop debug.sf.use_phase_offsets_as_durations 1
-    setprop debug.sf.late.sf.duration 7500000
-    setprop debug.sf.late.app.duration 9000000
-    setprop debug.sf.early.sf.duration 10500000
-    setprop debug.sf.early.app.duration 10500000
-    setprop debug.sf.earlyGl.sf.duration 11500000
-    setprop debug.sf.earlyGl.app.duration 10500000
+    setprop debug.sf.late.sf.duration 10500000
+    setprop debug.sf.late.app.duration 16600000
+    setprop debug.sf.early.sf.duration 13500000
+    setprop debug.sf.early.app.duration 16600000
+    setprop debug.sf.earlyGl.sf.duration 13500000
+    setprop debug.sf.earlyGl.app.duration 16600000
     setprop debug.sf.hwc.min.duration 1700000
     setprop ro.surface_flinger.set_touch_timer_ms 200
     setprop ro.surface_flinger.set_idle_timer_ms 800

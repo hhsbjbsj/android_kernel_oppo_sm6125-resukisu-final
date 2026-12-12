@@ -1468,13 +1468,30 @@ class Pchm30ComposerClient : public BnComposerClient {
             std::lock_guard<std::mutex> lk(mu_);
             display_on_ = on;
             if (on) {
-                boost_deadline_ms_ = monoMs() + 600;
+                boost_deadline_ms_ = monoMs() + 800;
                 applyLocked(PowerProfile::TOUCH_BOOST, true);
             } else {
                 boost_deadline_ms_ = 0;
                 applyLocked(PowerProfile::SCREEN_OFF, true);
             }
             notifyLocked();
+        }
+
+        // Fast-path pulse for multi-layer transitions (Launcher, Stacked Recents, app launch/interrupts,
+        // notification shade): ensures 60 FPS full burst during animations while 1..3 layer steady apps
+        // (Bilibili video, reading, idle) stay in ultra-low-power SCREEN_ON_IDLE (465MHz GPU / 1.53GHz Gold)!
+        void pulseBoost(int64_t hold_ms) {
+            int64_t now = monoMs();
+            std::lock_guard<std::mutex> lk(mu_);
+            if (!display_on_) return;
+            int64_t new_deadline = now + hold_ms;
+            if (new_deadline > boost_deadline_ms_) {
+                boost_deadline_ms_ = new_deadline;
+            }
+            if (current_ != PowerProfile::TOUCH_BOOST) {
+                applyLocked(PowerProfile::TOUCH_BOOST);
+                notifyLocked();
+            }
         }
 
       private:
@@ -1530,15 +1547,15 @@ class Pchm30ComposerClient : public BnComposerClient {
                 writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us", "2000");
                 writeSysfs("/sys/class/devfreq/5900000.gpu/max_freq", "745000000");
                 writeSysfs("/sys/class/devfreq/5900000.gpu/min_freq", "465000000");
-                writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "32");
+                writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "28");
                 writeSysfs("/dev/cpuctl/foreground/cpu.uclamp.min", "14");
                 writeSysfs("/dev/cpuctl/background/cpu.uclamp.max", "30");
                 writeSysfs("/dev/cpuctl/system-background/cpu.uclamp.max", "20");
             } else if (p == PowerProfile::SCREEN_ON_IDLE) {
-                // Steady non-touch (watching Bilibili, reading, idle UI):
+                // Steady non-touch 1..3 layer apps (watching Bilibili, reading, idle UI):
                 // clamps msm_devfreq_active() 745MHz NOM spike down to 465MHz SVS (~50% GPU power cut!)
                 // and keeps Gold cores off 1.80/2.016GHz voltage cliffs (~35% CPU power cut)!
-                writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "6");
+                writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "8");
                 writeSysfs("/dev/cpuctl/foreground/cpu.uclamp.min", "4");
                 writeSysfs("/dev/cpuctl/background/cpu.uclamp.max", "25");
                 writeSysfs("/dev/cpuctl/system-background/cpu.uclamp.max", "20");
@@ -1634,7 +1651,7 @@ class Pchm30ComposerClient : public BnComposerClient {
                     if (got_touch) {
                         std::lock_guard<std::mutex> lk(mu_);
                         if (display_on_) {
-                            boost_deadline_ms_ = monoMs() + 500;
+                            boost_deadline_ms_ = monoMs() + 700;
                             applyLocked(PowerProfile::TOUCH_BOOST);
                         }
                     }
@@ -1913,6 +1930,13 @@ class Pchm30ComposerClient : public BnComposerClient {
         // while keeping 100% zero-GPU FULL_DEVICE hardware overlay for 1..3 layer apps (Settings, Video, Chrome, Games)!
 
         validated_plan_ = std::move(plan);
+
+        // v50c Smart Animation Boost: automatically burst CPU+GPU during >3 layer CLIENT_ONLY
+        // transitions (Launcher, Stacked Recents, app interrupts, shade), while 1..3 layer
+        // FULL_DEVICE playback/reading stays in low-power SCREEN_ON_IDLE (465MHz GPU / 1.53GHz Gold)!
+        if (validated_plan_.mode == ValidatedPlan::Mode::CLIENT_ONLY && sorted.size() >= 4) {
+            PowerController::instance().pulseBoost(700);
+        }
 
         std::vector<ChangedCompositionLayer> changes;
         for (const auto& kv : layers_) {

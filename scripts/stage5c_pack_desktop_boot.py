@@ -140,6 +140,22 @@ def patch_vendor_manifest(xml_text: str) -> bytes:
             <instance>internal/0</instance>
         </interface>
     </hal>
+    <hal format="aidl">
+        <name>vendor.oplus.hardware.displaycolorfeature</name>
+        <version>1</version>
+        <interface>
+            <name>IDisplayColorFeature</name>
+            <instance>default</instance>
+        </interface>
+    </hal>
+    <hal format="aidl">
+        <name>android.hardware.biometrics.face.virtualhal</name>
+        <version>1</version>
+        <interface>
+            <name>IVirtualHal</name>
+            <instance>virtual</instance>
+        </interface>
+    </hal>
 """
     if "</manifest>" not in patched:
         raise SystemExit("[FATAL] </manifest> not found in vendor manifest")
@@ -252,8 +268,6 @@ on early-init
     setprop debug.sf.hwc.min.duration 1700000
     setprop ro.surface_flinger.set_touch_timer_ms 200
     setprop ro.surface_flinger.set_idle_timer_ms 800
-    setprop ro.surface_flinger.vsync_event_phase_offset_ns 2000000
-    setprop ro.surface_flinger.vsync_sf_event_phase_offset_ns 6000000
     setprop debug.sf.disable_backpressure 1
     setprop debug.sf.enable_gl_backpressure 0
     setprop debug.sf.latch_unsignaled 1

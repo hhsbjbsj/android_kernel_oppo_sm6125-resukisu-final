@@ -145,16 +145,39 @@ binder_status_t noopStubOnTransact(AIBinder* /*binder*/, transaction_code_t code
     return rc;
 }
 
-AIBinder* registerNoopVintfStub(const char* descriptor, const char* instance) {
+binder_status_t vfaceStubOnTransact(AIBinder* /*binder*/, transaction_code_t code,
+                                    const AParcel* /*in*/, AParcel* out) {
+    constexpr transaction_code_t kGetInterfaceVersion = FIRST_CALL_TRANSACTION + 16777214;
+    constexpr transaction_code_t kGetInterfaceHash = FIRST_CALL_TRANSACTION + 16777213;
+    if (code == kGetInterfaceVersion) {
+        AParcel_writeInt32(out, 0);
+        AParcel_writeInt32(out, 1);
+        return STATUS_OK;
+    }
+    if (code == kGetInterfaceHash) {
+        AParcel_writeInt32(out, 0);
+        AParcel_writeString(out, "", 0);
+        return STATUS_OK;
+    }
+    // FaceSensorConfigurations::getIFace() calls IVirtualHal::getFaceHal() and handles
+    // a null IFace cleanly (whereas EX_UNSUPPORTED_OPERATION throws an uncaught Java
+    // UnsupportedOperationException in BiometricServiceRegistry!). Return EX_NONE + null binder.
+    AParcel_writeInt32(out, 0);  // EX_NONE
+    AParcel_writeStrongBinder(out, nullptr);
+    return STATUS_OK;
+}
+
+AIBinder* registerNoopVintfStub(const char* descriptor, const char* instance,
+                                AIBinder_Class_onTransact on_transact) {
     AIBinder_Class* cls = AIBinder_Class_define(descriptor, noopStubOnCreate,
-                                                noopStubOnDestroy, noopStubOnTransact);
+                                                noopStubOnDestroy, on_transact);
     if (!cls) return nullptr;
     AIBinder* binder = AIBinder_new(cls, nullptr);
     if (!binder) return nullptr;
     AIBinder_markVintfStability(binder);
     const std::string full = std::string(descriptor) + "/" + instance;
     binder_status_t st = AServiceManager_addService(binder, full.c_str());
-    ALOGI("addService(%s) [v49 1Hz-storm silencer] -> %d", full.c_str(), static_cast<int>(st));
+    ALOGI("addService(%s) [v49b 1Hz-storm silencer] -> %d", full.c_str(), static_cast<int>(st));
     return binder;
 }
 
@@ -176,9 +199,11 @@ int main() {
 
     // Keep strong binder refs alive for process lifetime
     AIBinder* color_stub = registerNoopVintfStub(
-        "vendor.oplus.hardware.displaycolorfeature.IDisplayColorFeature", "default");
+        "vendor.oplus.hardware.displaycolorfeature.IDisplayColorFeature", "default",
+        noopStubOnTransact);
     AIBinder* vface_stub = registerNoopVintfStub(
-        "android.hardware.biometrics.face.virtualhal.IVirtualHal", "virtual");
+        "android.hardware.biometrics.face.virtualhal.IVirtualHal", "virtual",
+        vfaceStubOnTransact);
     (void)color_stub;
     (void)vface_stub;
 

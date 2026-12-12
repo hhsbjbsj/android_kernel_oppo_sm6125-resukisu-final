@@ -335,7 +335,7 @@ on boot
     setprop debug.sf.enable_gl_backpressure 0
     setprop debug.sf.unirender.ext.enable 0
     setprop persist.sys.wallpaperanimation.enable false
-    setprop persist.sys.oplus.anim_level 0
+    setprop persist.sys.oplus.anim_level 1
     setprop debug.vfx.screeneffect 0
     setprop debug.vendor.vfx.curtaineffect.enable 0
     setprop debug.vendor.vfx.dppeffect.enable 0

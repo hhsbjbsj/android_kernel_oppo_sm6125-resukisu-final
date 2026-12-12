@@ -1438,14 +1438,51 @@ class Pchm30ComposerClient : public BnComposerClient {
     ScopedAStatus setDisplayedContentSamplingEnabled(int64_t, bool, FormatColorComponent, int64_t) override {
         return make_hwc_error(EX_UNSUPPORTED, "unsupported");
     }
+    static void writeSysfsStr(const char* path, const char* val) {
+        int fd = open(path, O_WRONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            (void)write(fd, val, strlen(val));
+            close(fd);
+        }
+    }
+
+    static void applyScreenPowerProfile(bool on) {
+        if (on) {
+            // Instant active smoothness profile BEFORE first wake frame renders (0ms latency)
+            writeSysfsStr("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "2016000");
+            writeSysfsStr("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "1804800");
+            writeSysfsStr("/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us", "2000");
+            writeSysfsStr("/sys/class/devfreq/5900000.gpu/max_freq", "745000000");
+            writeSysfsStr("/dev/cpuctl/top-app/cpu.uclamp.min", "20");
+            writeSysfsStr("/dev/cpuctl/foreground/cpu.uclamp.min", "14");
+            writeSysfsStr("/dev/cpuctl/background/cpu.uclamp.max", "35");
+            writeSysfsStr("/dev/cpuctl/system-background/cpu.uclamp.max", "25");
+        } else {
+            // Zero-polling ultra-low-power standby profile when display is OFF:
+            // caps background Gold-core wake spikes & locks GPU to 320 MHz low_svs!
+            writeSysfsStr("/dev/cpuctl/top-app/cpu.uclamp.min", "0");
+            writeSysfsStr("/dev/cpuctl/foreground/cpu.uclamp.min", "0");
+            writeSysfsStr("/dev/cpuctl/background/cpu.uclamp.max", "15");
+            writeSysfsStr("/dev/cpuctl/system-background/cpu.uclamp.max", "15");
+            writeSysfsStr("/sys/class/devfreq/5900000.gpu/max_freq", "320000000");
+            writeSysfsStr("/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us", "10000");
+            writeSysfsStr("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "1113600");
+            writeSysfsStr("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "1324800");
+        }
+    }
+
     ScopedAStatus setPowerMode(int64_t display, PowerMode mode) override {
         if (display != kPrimaryDisplayId) return make_hwc_error(EX_BAD_DISPLAY, "bad display");
         bool on = (mode != PowerMode::OFF);
+        if (on) applyScreenPowerProfile(true);
         disp_->setPower(on);
         if (!on) {
-            std::lock_guard<std::mutex> lk(state_mutex_);
-            prev_device_layer_ids_.clear();
-            stable_hw_frames_ = 0;
+            {
+                std::lock_guard<std::mutex> lk(state_mutex_);
+                prev_device_layer_ids_.clear();
+                stable_hw_frames_ = 0;
+            }
+            applyScreenPowerProfile(false);
         }
         return ScopedAStatus::ok();
     }

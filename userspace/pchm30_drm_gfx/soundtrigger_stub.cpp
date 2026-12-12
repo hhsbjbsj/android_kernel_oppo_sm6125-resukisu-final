@@ -8,8 +8,12 @@
 #include <aidl/android/media/soundtrigger/RecognitionConfig.h>
 #include <aidl/android/media/soundtrigger/SoundModel.h>
 #include <aidl/android/media/soundtrigger/Status.h>
+#include <android/binder_ibinder.h>
 #include <android/binder_manager.h>
+#include <android/binder_parcel.h>
 #include <android/binder_process.h>
+#include <android/binder_stability.h>
+#include <android/binder_status.h>
 #include <android/log.h>
 
 #include <memory>
@@ -113,10 +117,51 @@ class SoftSoundTriggerHw : public BnSoundTriggerHw {
     }
 };
 
+// v49 Standby Optimization: inert VINTF-stability raw AIDL stubs that silence the 1Hz
+// servicemanager/init/logd lazy-service storm from ColorOS SurfaceFlinger
+// (IDisplayColorFeature/default) and system_server FaceService (IVirtualHal/virtual),
+// eliminating ~62,500 unnecessary wakeups per night with zero extra daemons!
+void* noopStubOnCreate(void* args) { return args; }
+void noopStubOnDestroy(void* /*userData*/) {}
+
+binder_status_t noopStubOnTransact(AIBinder* /*binder*/, transaction_code_t code,
+                                   const AParcel* /*in*/, AParcel* out) {
+    // AIDL generated version/hash meta-transactions
+    constexpr transaction_code_t kGetInterfaceVersion = FIRST_CALL_TRANSACTION + 16777214;
+    constexpr transaction_code_t kGetInterfaceHash = FIRST_CALL_TRANSACTION + 16777213;
+    if (code == kGetInterfaceVersion) {
+        AParcel_writeInt32(out, 0);  // EX_NONE
+        AParcel_writeInt32(out, 1);  // version 1
+        return STATUS_OK;
+    }
+    if (code == kGetInterfaceHash) {
+        AParcel_writeInt32(out, 0);  // EX_NONE
+        AParcel_writeString(out, "", 0);
+        return STATUS_OK;
+    }
+    AStatus* st = AStatus_fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+    binder_status_t rc = AParcel_writeStatusHeader(out, st);
+    AStatus_delete(st);
+    return rc;
+}
+
+AIBinder* registerNoopVintfStub(const char* descriptor, const char* instance) {
+    AIBinder_Class* cls = AIBinder_Class_define(descriptor, noopStubOnCreate,
+                                                noopStubOnDestroy, noopStubOnTransact);
+    if (!cls) return nullptr;
+    AIBinder* binder = AIBinder_new(cls, nullptr);
+    if (!binder) return nullptr;
+    AIBinder_markVintfStability(binder);
+    const std::string full = std::string(descriptor) + "/" + instance;
+    binder_status_t st = AServiceManager_addService(binder, full.c_str());
+    ALOGI("addService(%s) [v49 1Hz-storm silencer] -> %d", full.c_str(), static_cast<int>(st));
+    return binder;
+}
+
 }  // namespace
 
 int main() {
-    ABinderProcess_setThreadPoolMaxThreadCount(2);
+    ABinderProcess_setThreadPoolMaxThreadCount(4);
     ABinderProcess_startThreadPool();
 
     auto svc_def = ndk::SharedRefBase::make<SoftSoundTriggerHw>();
@@ -128,6 +173,14 @@ int main() {
     const std::string inst_mock = std::string(SoftSoundTriggerHw::descriptor) + "/mock";
     binder_status_t st2 = AServiceManager_addService(svc_mock->asBinder().get(), inst_mock.c_str());
     ALOGI("addService(%s) -> %d", inst_mock.c_str(), static_cast<int>(st2));
+
+    // Keep strong binder refs alive for process lifetime
+    AIBinder* color_stub = registerNoopVintfStub(
+        "vendor.oplus.hardware.displaycolorfeature.IDisplayColorFeature", "default");
+    AIBinder* vface_stub = registerNoopVintfStub(
+        "android.hardware.biometrics.face.virtualhal.IVirtualHal", "virtual");
+    (void)color_stub;
+    (void)vface_stub;
 
     if (st1 != STATUS_OK && st2 != STATUS_OK) {
         ALOGE("Failed to register SoundTrigger3 service!");

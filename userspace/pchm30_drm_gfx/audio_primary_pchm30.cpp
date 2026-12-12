@@ -25,7 +25,8 @@
 
 static constexpr unsigned int kCardId = 0;
 static constexpr unsigned int kDefaultRate = 48000;
-static constexpr unsigned int kOutPeriodSize = 960;   // 20 ms at 48 kHz
+static constexpr unsigned int kPrimaryOutPeriodSize = 960;   // 20 ms at 48 kHz
+static constexpr unsigned int kDeepOutPeriodSize = 1920;     // 40 ms at 48 kHz (fewer wakeups + anti-XRUN)
 static constexpr unsigned int kOutPeriodCount = 4;
 static constexpr unsigned int kInPeriodSize = 960;
 static constexpr unsigned int kInPeriodCount = 4;
@@ -38,7 +39,8 @@ struct pchm30_audio_device {
     audio_devices_t out_device;
     audio_devices_t in_device;
     bool mic_mute;
-    int active_out_count;
+    uint32_t active_out_mask;
+    bool route_active;
     bool pcm_out_busy[2];
     bool pcm_in_busy;
     audio_patch_handle_t next_patch_handle;
@@ -47,9 +49,12 @@ struct pchm30_audio_device {
 struct pchm30_stream_out {
     struct audio_stream_out stream;
     pthread_mutex_t lock;
+    pthread_mutex_t pos_lock;
     struct pchm30_audio_device* adev;
     struct pcm* pcm;
     unsigned int pcm_device;
+    unsigned int period_size;
+    unsigned int period_count;
     unsigned int sample_rate;
     audio_channel_mask_t channel_mask;
     unsigned int channels;
@@ -58,6 +63,9 @@ struct pchm30_stream_out {
     audio_output_flags_t flags;
     bool standby;
     uint64_t frames_written;
+    uint64_t last_presented;
+    struct timespec last_pos_ts;
+    bool pos_valid;
 };
 
 struct pchm30_stream_in {
@@ -277,7 +285,7 @@ static uint32_t out_get_sample_rate(const struct audio_stream* s) {
 static int out_set_sample_rate(struct audio_stream*, uint32_t) { return -ENOSYS; }
 static size_t out_get_buffer_size(const struct audio_stream* s) {
     const auto* out = reinterpret_cast<const struct pchm30_stream_out*>(s);
-    return kOutPeriodSize * out->channels * sizeof(int16_t);
+    return out->period_size * out->channels * sizeof(int16_t);
 }
 static audio_channel_mask_t out_get_channels(const struct audio_stream* s) {
     const auto* out = reinterpret_cast<const struct pchm30_stream_out*>(s);
@@ -292,16 +300,21 @@ static int out_set_format(struct audio_stream*, audio_format_t) { return -ENOSYS
 static int do_out_standby_locked(struct pchm30_stream_out* out) {
     if (out->standby) return 0;
     struct pchm30_audio_device* adev = out->adev;
+    const uint32_t bit = 1u << (out->pcm_device & 3u);
 
-    // Anti-pop: soft-mute AW87339 PAs BEFORE closing PCM / tearing down WCD9375 DAC & I2S clocks!
+    // Anti-pop + race-free multi-stream standby:
+    // Clear our active bit FIRST under adev->lock. Only soft-mute AW87339 PAs and mark
+    // route_active=false if NO other output stream is active. If another stream starts
+    // during pcm_close(), it sees route_active==false and immediately re-enables the PAs!
     pthread_mutex_lock(&adev->lock);
-    bool last_active = (adev->active_out_count <= 1);
-    if (last_active) {
+    adev->active_out_mask &= ~bit;
+    if (adev->active_out_mask == 0) {
         struct mixer* m = ensure_mixer_locked(adev);
         if (m) {
             set_ctl_enum(m, "SpkrTop Mode", "Off");
             set_ctl_enum(m, "SpkrBot Mode", "Off");
         }
+        adev->route_active = false;
     }
     pthread_mutex_unlock(&adev->lock);
 
@@ -309,6 +322,7 @@ static int do_out_standby_locked(struct pchm30_stream_out* out) {
         pcm_close(out->pcm);
         out->pcm = nullptr;
     }
+
     pthread_mutex_lock(&adev->lock);
     struct mixer* m = ensure_mixer_locked(adev);
     if (m) {
@@ -317,11 +331,16 @@ static int do_out_standby_locked(struct pchm30_stream_out* out) {
             : "RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia2";
         set_ctl_int(m, ctl, 0);
     }
-    if (adev->active_out_count > 0) adev->active_out_count--;
-    if (adev->active_out_count == 0) {
+    if (adev->active_out_mask == 0 && !adev->route_active) {
         apply_out_route_locked(adev, adev->out_device, false);
     }
     pthread_mutex_unlock(&adev->lock);
+
+    pthread_mutex_lock(&out->pos_lock);
+    out->last_presented = out->frames_written;
+    out->pos_valid = false;
+    pthread_mutex_unlock(&out->pos_lock);
+
     out->standby = true;
     return 0;
 }
@@ -351,8 +370,9 @@ static int out_set_parameters(struct audio_stream* s, const char* kv_pairs) {
         pthread_mutex_lock(&out->adev->lock);
         if (out->adev->out_device != new_dev) {
             out->adev->out_device = new_dev;
-            if (out->adev->active_out_count > 0) {
+            if (out->adev->active_out_mask != 0) {
                 apply_out_route_locked(out->adev, new_dev, true);
+                out->adev->route_active = true;
             }
         }
         pthread_mutex_unlock(&out->adev->lock);
@@ -382,7 +402,7 @@ static int out_remove_audio_effect(const struct audio_stream*, effect_handle_t) 
 
 static uint32_t out_get_latency(const struct audio_stream_out* s) {
     const auto* out = reinterpret_cast<const struct pchm30_stream_out*>(s);
-    return (kOutPeriodSize * kOutPeriodCount * 1000) / out->sample_rate;
+    return (out->period_size * out->period_count * 1000) / out->sample_rate;
 }
 
 static int out_set_volume(struct audio_stream_out*, float, float) {
@@ -391,6 +411,8 @@ static int out_set_volume(struct audio_stream_out*, float, float) {
 
 static int start_output_stream_locked(struct pchm30_stream_out* out) {
     struct pchm30_audio_device* adev = out->adev;
+    const uint32_t bit = 1u << (out->pcm_device & 3u);
+
     pthread_mutex_lock(&adev->lock);
     struct mixer* m = ensure_mixer_locked(adev);
     if (m) {
@@ -399,26 +421,34 @@ static int start_output_stream_locked(struct pchm30_stream_out* out) {
             : "RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia2";
         set_ctl_int(m, ctl, 1);
     }
-    bool need_route = (adev->active_out_count == 0);
+    bool need_route = !adev->route_active || (adev->active_out_mask == 0);
     if (out->devices != AUDIO_DEVICE_NONE && out->devices != adev->out_device) {
         adev->out_device = out->devices;
         need_route = true;
     }
     if (need_route) {
         apply_out_route_locked(adev, adev->out_device, true);
+        adev->route_active = true;
     }
-    adev->active_out_count++;
+    adev->active_out_mask |= bit;
     pthread_mutex_unlock(&adev->lock);
 
     struct pcm_config cfg{};
     cfg.channels = out->channels;
     cfg.rate = out->sample_rate;
-    cfg.period_size = kOutPeriodSize;
-    cfg.period_count = kOutPeriodCount;
+    cfg.period_size = out->period_size;
+    cfg.period_count = out->period_count;
     cfg.format = PCM_FORMAT_S16_LE;
-    cfg.start_threshold = kOutPeriodSize;
-    cfg.stop_threshold = kOutPeriodSize * kOutPeriodCount;
+    // v49 Anti-XRUN QDSP6 config:
+    // - Wait for 2 periods before starting ADSP DMA (prevents immediate startup EPIPE)
+    // - Set stop_threshold to INT32_MAX so ALSA clamps to runtime->boundary and NEVER
+    //   tears down/re-prepares Q6ASM on a 1ms scheduling hiccup (which previously trapped
+    //   MultiMedia2 in a 20ms+15ms=35ms half-speed 26kHz XRUN-recover storm!).
+    cfg.start_threshold = out->period_size * 2;
+    cfg.stop_threshold = 0x7fffffffU;
+    cfg.avail_min = out->period_size;
     cfg.silence_threshold = 0;
+    cfg.silence_size = 0;
 
     out->pcm = pcm_open(kCardId, out->pcm_device, PCM_OUT, &cfg);
     if (!out->pcm || !pcm_is_ready(out->pcm)) {
@@ -429,13 +459,26 @@ static int start_output_stream_locked(struct pchm30_stream_out* out) {
             out->pcm = nullptr;
         }
         pthread_mutex_lock(&adev->lock);
-        if (adev->active_out_count > 0) adev->active_out_count--;
+        struct mixer* mf = ensure_mixer_locked(adev);
+        if (mf) {
+            const char* ctl = (out->pcm_device == 0)
+                ? "RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia1"
+                : "RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia2";
+            set_ctl_int(mf, ctl, 0);
+        }
+        adev->active_out_mask &= ~bit;
+        if (adev->active_out_mask == 0) {
+            apply_out_route_locked(adev, adev->out_device, false);
+            adev->route_active = false;
+        }
         pthread_mutex_unlock(&adev->lock);
         return -EIO;
     }
+    pcm_prepare(out->pcm);
     out->standby = false;
-    ALOGI("Opened PCM OUT card=%u dev=%u rate=%u ch=%u",
-          kCardId, out->pcm_device, out->sample_rate, out->channels);
+    ALOGI("Opened PCM OUT card=%u dev=%u rate=%u ch=%u period=%u x%u",
+          kCardId, out->pcm_device, out->sample_rate, out->channels,
+          out->period_size, out->period_count);
     return 0;
 }
 
@@ -449,7 +492,11 @@ static ssize_t out_write(struct audio_stream_out* s, const void* buffer, size_t 
         if (start_output_stream_locked(out) != 0) {
             pthread_mutex_unlock(&out->lock);
             sleep_frames(frames, out->sample_rate);
+            pthread_mutex_lock(&out->pos_lock);
             out->frames_written += frames;
+            out->last_presented = out->frames_written;
+            clock_gettime(CLOCK_MONOTONIC, &out->last_pos_ts);
+            pthread_mutex_unlock(&out->pos_lock);
             return static_cast<ssize_t>(bytes);
         }
     }
@@ -465,15 +512,48 @@ static ssize_t out_write(struct audio_stream_out* s, const void* buffer, size_t 
     } else {
         sleep_frames(frames, out->sample_rate);
     }
-    out->frames_written += frames;
+
+    uint64_t new_written = out->frames_written + frames;
+    uint64_t presented = new_written;
+    if (out->pcm && !out->standby) {
+        unsigned int avail = 0;
+        struct timespec hw_ts{};
+        if (pcm_get_htimestamp(out->pcm, &avail, &hw_ts) == 0) {
+            unsigned int buf_frames = pcm_get_buffer_size(out->pcm);
+            if (avail <= buf_frames) {
+                uint64_t kernel_delay = buf_frames - avail;
+                if (presented > kernel_delay) presented -= kernel_delay;
+                else presented = 0;
+            }
+        }
+    }
+    struct timespec now_ts{};
+    clock_gettime(CLOCK_MONOTONIC, &now_ts);
+
+    pthread_mutex_lock(&out->pos_lock);
+    out->frames_written = new_written;
+    if (presented < out->last_presented) {
+        presented = out->last_presented;
+    }
+    if (presented > new_written) {
+        presented = new_written;
+    }
+    out->last_presented = presented;
+    out->last_pos_ts = now_ts;
+    out->pos_valid = (out->pcm != nullptr && !out->standby);
+    pthread_mutex_unlock(&out->pos_lock);
+
     pthread_mutex_unlock(&out->lock);
     return static_cast<ssize_t>(bytes);
 }
 
 static int out_get_render_position(const struct audio_stream_out* s, uint32_t* dsp_frames) {
-    const auto* out = reinterpret_cast<const struct pchm30_stream_out*>(s);
+    auto* out = const_cast<struct pchm30_stream_out*>(
+        reinterpret_cast<const struct pchm30_stream_out*>(s));
     if (!dsp_frames) return -EINVAL;
+    pthread_mutex_lock(&out->pos_lock);
     *dsp_frames = static_cast<uint32_t>(out->frames_written & 0xffffffffULL);
+    pthread_mutex_unlock(&out->pos_lock);
     return 0;
 }
 
@@ -486,25 +566,27 @@ static int out_get_presentation_position(const struct audio_stream_out* s,
     auto* out = const_cast<struct pchm30_stream_out*>(
         reinterpret_cast<const struct pchm30_stream_out*>(s));
     if (!frames || !timestamp) return -EINVAL;
-    pthread_mutex_lock(&out->lock);
-    uint64_t presented = out->frames_written;
-    if (out->pcm && !out->standby) {
-        unsigned int avail = 0;
-        struct timespec hw_ts{};
-        if (pcm_get_htimestamp(out->pcm, &avail, &hw_ts) == 0) {
-            unsigned int buf_frames = pcm_get_buffer_size(out->pcm);
-            if (avail <= buf_frames) {
-                uint64_t kernel_delay = buf_frames - avail;
-                if (presented > kernel_delay) presented -= kernel_delay;
-            }
+    // v49 Lock-free wrt pcm_write(): NEVER acquire out->lock here so AudioTrack::getTimestamp()
+    // returns in <1us instead of stalling 20-40ms behind blocking ALSA pcm_write()!
+    struct timespec now_ts{};
+    clock_gettime(CLOCK_MONOTONIC, &now_ts);
+
+    pthread_mutex_lock(&out->pos_lock);
+    uint64_t presented = out->last_presented;
+    uint64_t written = out->frames_written;
+    if (out->pos_valid) {
+        int64_t dt_ns = (static_cast<int64_t>(now_ts.tv_sec) - static_cast<int64_t>(out->last_pos_ts.tv_sec)) * 1000000000LL +
+                        (static_cast<int64_t>(now_ts.tv_nsec) - static_cast<int64_t>(out->last_pos_ts.tv_nsec));
+        if (dt_ns > 0 && dt_ns < 500000000LL) {
+            uint64_t extra = (static_cast<uint64_t>(dt_ns) * out->sample_rate) / 1000000000ULL;
+            presented += extra;
+            if (presented > written) presented = written;
         }
     }
-    // CRITICAL: Android AudioFlinger requires CLOCK_MONOTONIC timestamps!
-    // ALSA pcm_get_htimestamp() defaults to CLOCK_REALTIME (Unix epoch 2026 -> 57-year offset
-    // after NTP sync), which breaks Bilibili vertical short-video A/V sync & mutes audio tracks!
-    clock_gettime(CLOCK_MONOTONIC, timestamp);
+    pthread_mutex_unlock(&out->pos_lock);
+
+    *timestamp = now_ts;
     *frames = presented;
-    pthread_mutex_unlock(&out->lock);
     return 0;
 }
 
@@ -717,10 +799,13 @@ static int adev_open_output_stream(struct audio_hw_device* dev,
     if (!out) return -ENOMEM;
 
     pthread_mutex_init(&out->lock, nullptr);
+    pthread_mutex_init(&out->pos_lock, nullptr);
     out->adev = adev;
     out->standby = true;
     out->devices = (devices != AUDIO_DEVICE_NONE) ? devices : AUDIO_DEVICE_OUT_SPEAKER;
     out->flags = flags;
+    out->period_size = (flags & AUDIO_OUTPUT_FLAG_DEEP_BUFFER) ? kDeepOutPeriodSize : kPrimaryOutPeriodSize;
+    out->period_count = kOutPeriodCount;
     out->sample_rate = kDefaultRate;
     out->channel_mask = AUDIO_CHANNEL_OUT_STEREO;
     out->channels = 2;
@@ -785,6 +870,7 @@ static void adev_close_output_stream(struct audio_hw_device* dev,
     pthread_mutex_lock(&adev->lock);
     if (out->pcm_device < 2) adev->pcm_out_busy[out->pcm_device] = false;
     pthread_mutex_unlock(&adev->lock);
+    pthread_mutex_destroy(&out->pos_lock);
     pthread_mutex_destroy(&out->lock);
     free(out);
 }
@@ -877,8 +963,9 @@ static int adev_create_audio_patch(struct audio_hw_device* dev,
     }
     if (out_devs != AUDIO_DEVICE_NONE && out_devs != adev->out_device) {
         adev->out_device = out_devs;
-        if (adev->active_out_count > 0) {
+        if (adev->active_out_mask != 0) {
             apply_out_route_locked(adev, adev->out_device, true);
+            adev->route_active = true;
         }
     }
     for (unsigned int i = 0; i < num_sources && sources; ++i) {

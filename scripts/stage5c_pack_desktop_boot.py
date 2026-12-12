@@ -239,8 +239,21 @@ on early-init
     setprop persist.graphics.egl angle
     setprop debug.hwui.renderer skiagl
     setprop ro.hwui.use_vulkan false
-    # v48 60 FPS Pipelining Fix: enable auto_latch_unsignaled + latch_unsignaled + disable_backpressure
-    # so ANGLE->Turnip frames finishing near VSync latch immediately (with IN_FENCE_FD) instead of dropping to 30 FPS!
+    # v48/v49 60 FPS Pipelining + Calibrated Phase Durations:
+    # Eliminates AOSP's uncalibrated 1ms SF phase offset (which caused 32.3ms pipeline latency
+    # and 600 High Input Latency events on Launcher) by letting app draw complete before SF wakes!
+    setprop debug.sf.use_phase_offsets_as_durations 1
+    setprop debug.sf.late.sf.duration 10500000
+    setprop debug.sf.late.app.duration 16600000
+    setprop debug.sf.early.sf.duration 13500000
+    setprop debug.sf.early.app.duration 16600000
+    setprop debug.sf.earlyGl.sf.duration 13500000
+    setprop debug.sf.earlyGl.app.duration 16600000
+    setprop debug.sf.hwc.min.duration 1700000
+    setprop ro.surface_flinger.set_touch_timer_ms 200
+    setprop ro.surface_flinger.set_idle_timer_ms 800
+    setprop ro.surface_flinger.vsync_event_phase_offset_ns 2000000
+    setprop ro.surface_flinger.vsync_sf_event_phase_offset_ns 6000000
     setprop debug.sf.disable_backpressure 1
     setprop debug.sf.enable_gl_backpressure 0
     setprop debug.sf.latch_unsignaled 1
@@ -761,10 +774,15 @@ echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
         settings put global window_animation_scale 0.75 2>/dev/null
         settings put global transition_animation_scale 0.75 2>/dev/null
         settings put global animator_duration_scale 0.75 2>/dev/null
-        echo "[pchm30_v48_postboot] locked swappiness=60 ra=128 blurs=1 anim=0.75 mesa_cache=ready" > /dev/kmsg
+        # v49 Standby Power: faster Doze entry (5min), freeze cached background apps, stop idle Wi-Fi/BLE scans
+        settings put global wifi_scan_always_enabled 0 2>/dev/null
+        settings put global ble_scan_always_enabled 0 2>/dev/null
+        settings put global cached_apps_freezer enabled 2>/dev/null
+        settings put global device_idle_constants "light_after_inactive_to=60000,light_pre_idle_to=30000,light_idle_to=300000,light_max_idle_to=1800000,inactive_to=300000,sensing_to=0,locating_to=0,motion_inactive_to=60000,idle_after_inactive_to=300000" 2>/dev/null
+        echo "[pchm30_v49_postboot] locked swappiness=60 ra=128 blurs=1 anim=0.75 doze=fast freezer=on" > /dev/kmsg
         sleep 6
-        for pkg in com.android.systemui com.android.launcher com.android.settings; do
-            if ! dumpsys package "$pkg" 2>/dev/null | grep -q 'status=speed\]'; then
+        for pkg in com.android.systemui com.android.launcher com.android.settings tv.danmaku.bili; do
+            if pm path "$pkg" >/dev/null 2>&1 && ! dumpsys package "$pkg" 2>/dev/null | grep -q 'status=speed\]'; then
                 cmd package compile -m speed "$pkg" >/dev/null 2>&1
             fi
         done
@@ -833,7 +851,7 @@ chmod 1777 /data/mesa_cache 2>/dev/null
 #    - display/systemui/touch/rt get crisp responsiveness without turbo-pinning
 #    - ALL ColorOS background/telemetry cgroups strictly capped to Silver cores!
 for pair in \
-    "top-app 18 1" \
+    "top-app 20 1" \
     "foreground 14 1" \
     "display 25 1" \
     "systemui 26 1" \

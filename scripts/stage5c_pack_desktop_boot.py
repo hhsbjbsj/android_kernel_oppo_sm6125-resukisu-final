@@ -792,6 +792,8 @@ echo /dev/fw612 > /sys/module/firmware_class/parameters/path 2>/dev/null
         settings put global window_animation_scale 0.75 2>/dev/null
         settings put global transition_animation_scale 0.75 2>/dev/null
         settings put global animator_duration_scale 0.75 2>/dev/null
+        # v50: Explicitly persist anim_level=1 AFTER /data is mounted so Stacked Recents (堆叠后台) stays enabled!
+        setprop persist.sys.oplus.anim_level 1 2>/dev/null
         # v49 Standby Power: faster Doze entry (5min), freeze cached background apps, stop idle Wi-Fi/BLE scans
         settings put global wifi_scan_always_enabled 0 2>/dev/null
         settings put global ble_scan_always_enabled 0 2>/dev/null

@@ -1554,35 +1554,34 @@ class Pchm30ComposerClient : public BnComposerClient {
 
         void applyProfile(PowerProfile p) {
             if (p == PowerProfile::TOUCH_BOOST) {
-                // v52 Power-Calibrated Touch & Animation Boost (1000ms hold):
-                // With system_material_blur_enable=0 cutting UI GPU load 2-3x, GPU min=465MHz SVS
-                // (scaling dynamically up to 745MHz only on real GPU demand) + Gold max=1.804GHz
-                // avoids the inefficient 600-745MHz/2.016GHz voltage cliffs while staying 60 FPS!
-                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "1804800");
-                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "1612800");
-                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us", "1500");
-                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us", "2000");
+                // v51 Full-Speed Touch & Animation Boost (1600ms fling/interrupt hold):
+                // GPU min=600MHz..max=745MHz eliminates bimodal 465<->745MHz 17ms/7ms GPU jitter!
+                // Full 2.016GHz Gold + fast 1000us schedutil ramp + top-app uclamp=32!
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "2016000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "1804800");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us", "1000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us", "1500");
                 writeSysfs("/sys/class/devfreq/5900000.gpu/max_freq", "745000000");
-                writeSysfs("/sys/class/devfreq/5900000.gpu/min_freq", "465000000");
-                writeSysfs("/sys/class/devfreq/5900000.gpu/polling_interval", "12");
-                writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "24");
-                writeSysfs("/dev/cpuctl/foreground/cpu.uclamp.min", "12");
-                writeSysfs("/dev/cpuctl/background/cpu.uclamp.max", "24");
-                writeSysfs("/dev/cpuctl/system-background/cpu.uclamp.max", "16");
+                writeSysfs("/sys/class/devfreq/5900000.gpu/min_freq", "600000000");
+                writeSysfs("/sys/class/devfreq/5900000.gpu/polling_interval", "10");
+                writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "32");
+                writeSysfs("/dev/cpuctl/foreground/cpu.uclamp.min", "16");
+                writeSysfs("/dev/cpuctl/background/cpu.uclamp.max", "28");
+                writeSysfs("/dev/cpuctl/system-background/cpu.uclamp.max", "18");
             } else if (p == PowerProfile::SCREEN_ON_IDLE) {
-                // Steady non-touch >1.0s (Bilibili playback, reading, static Home):
-                // clamps GPU to 320..465MHz SVS + Gold max 1.401GHz + Silver max 1.420GHz + uclamp=4!
-                writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "4");
-                writeSysfs("/dev/cpuctl/foreground/cpu.uclamp.min", "0");
-                writeSysfs("/dev/cpuctl/background/cpu.uclamp.max", "20");
-                writeSysfs("/dev/cpuctl/system-background/cpu.uclamp.max", "14");
+                // Steady non-touch >1.6s (Bilibili playback, reading, static Home):
+                // clamps GPU to 320..465MHz SVS + Gold max 1.536GHz + lean uclamp=6!
+                writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "6");
+                writeSysfs("/dev/cpuctl/foreground/cpu.uclamp.min", "2");
+                writeSysfs("/dev/cpuctl/background/cpu.uclamp.max", "22");
+                writeSysfs("/dev/cpuctl/system-background/cpu.uclamp.max", "16");
                 writeSysfs("/sys/class/devfreq/5900000.gpu/min_freq", "320000000");
                 writeSysfs("/sys/class/devfreq/5900000.gpu/max_freq", "465000000");
-                writeSysfs("/sys/class/devfreq/5900000.gpu/polling_interval", "30");
-                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us", "8000");
-                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us", "5000");
-                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "1401600");
-                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "1420800");
+                writeSysfs("/sys/class/devfreq/5900000.gpu/polling_interval", "25");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us", "6000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us", "4000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "1536000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "1612800");
             } else {
                 // v51 Deep Screen-OFF Standby:
                 // Let 4a88000.spi runtime-suspend (gates gcc_qupv3_wrap_0_* clocks!), clamp GPU/CPU SVS,
@@ -1688,7 +1687,7 @@ class Pchm30ComposerClient : public BnComposerClient {
                     if (got_touch) {
                         std::lock_guard<std::mutex> lk(mu_);
                         if (display_on_) {
-                            boost_deadline_ms_ = monoMs() + 1000;
+                            boost_deadline_ms_ = monoMs() + 1600;
                             desired_ = PowerProfile::TOUCH_BOOST;
                         }
                     }
@@ -2000,7 +1999,7 @@ class Pchm30ComposerClient : public BnComposerClient {
         if (geom_sig != last_geom_sig_ || !changes.empty()) {
             last_geom_sig_ = geom_sig;
             if (sorted.size() >= 4 || !changes.empty()) {
-                PowerController::instance().pulseBoost(700);
+                PowerController::instance().pulseBoost(1000);
             }
         }
         return changes;

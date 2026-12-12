@@ -833,6 +833,11 @@ LD_LIBRARY_PATH=/vendor/lib64 /vendor/bin/pd-mapper </dev/null >/dev/pd-mapper.l
 sleep 2
 
 for r in /sys/class/remoteproc/remoteproc*; do
+    rname=$(cat "$r/name" 2>/dev/null)
+    # v52 Power: Never boot unused CDSP (cdsprpcd is disabled on 6.12 -> saves continuous DSP/CX/MX power!)
+    if [ "$rname" = "cdsp" ]; then
+        continue
+    fi
     st=$(cat "$r/state" 2>/dev/null)
     if [ "$st" = "offline" ]; then
         echo start > "$r/state" 2>/dev/null

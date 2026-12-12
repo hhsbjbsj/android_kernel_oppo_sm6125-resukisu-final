@@ -23,6 +23,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/interrupt.h>
 #include <linux/jiffies.h>
 #include <linux/ktime.h>
 #include <linux/math64.h>
@@ -57,7 +58,7 @@
 #define PMI632_QG_I_UA_PER_LSB		152588LL  /* uA * 1000 */
 
 #define PMI632_INIT_POLL_MS		2000
-#define PMI632_POLL_INTERVAL_MS		5000
+#define PMI632_POLL_INTERVAL_MS		15000
 #define PMI632_BATT_DESIGN_UAH		4906000LL /* Factory SDI 5000mAh design */
 #define PMI632_BATT_FULL_UAH		4710000LL /* Factory learned full */
 #define PMI632_R_INT_MOHM		310LL     /* Loaded cell + trace ESR (prevents active load sag error) */
@@ -625,11 +626,40 @@ static void pmi632_poll_work_fn(struct work_struct *work)
 			      msecs_to_jiffies(anchored ? PMI632_POLL_INTERVAL_MS : PMI632_INIT_POLL_MS));
 }
 
+static irqreturn_t pmi632_usbin_irq_handler(int irq, void *data)
+{
+	struct pmi632_batt *pb = data;
+	int prev_usb, prev_st, prev_soc;
+	bool changed_usb, changed_batt;
+
+	/* Short settle so SMB5 CHGR_STATUS1 (0x1006) latches right after USBIN_RT_STS (0x1306) */
+	msleep(20);
+
+	mutex_lock(&pb->lock);
+	prev_usb = pb->last_usb_online;
+	prev_st = pb->last_status;
+	prev_soc = pb->reported_soc;
+	pmi632_update_gauge_locked(pb);
+	changed_usb = (pb->last_usb_online != prev_usb);
+	changed_batt = changed_usb || (pb->last_status != prev_st) || (pb->reported_soc != prev_soc);
+	mutex_unlock(&pb->lock);
+
+	if (changed_usb)
+		power_supply_changed(pb->usb_psy);
+	if (changed_batt)
+		power_supply_changed(pb->batt_psy);
+
+	/* Re-check once after 350ms in case charger transitions from NOT_CHARGING -> FAST_CHARGING */
+	mod_delayed_work(system_wq, &pb->poll_work, msecs_to_jiffies(350));
+	return IRQ_HANDLED;
+}
+
 static int oppo_pmi632_battery_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct power_supply_config cfg = {};
 	struct pmi632_batt *pb;
+	int irq, ret;
 
 	pb = devm_kzalloc(dev, sizeof(*pb), GFP_KERNEL);
 	if (!pb)
@@ -660,6 +690,25 @@ static int oppo_pmi632_battery_probe(struct platform_device *pdev)
 	device_create_file(dev, &dev_attr_qg_diag);
 
 	INIT_DELAYED_WORK(&pb->poll_work, pmi632_poll_work_fn);
+
+	irq = platform_get_irq_byname_optional(pdev, "usbin-plugin");
+	if (irq > 0) {
+		ret = devm_request_threaded_irq(dev, irq, NULL, pmi632_usbin_irq_handler,
+						IRQF_ONESHOT, "pmi632-usbin-plugin", pb);
+		if (ret)
+			dev_warn(dev, "Failed to request usbin-plugin IRQ %d: %d\n", irq, ret);
+		else
+			dev_info(dev, "PMI632 instant usbin-plugin IRQ %d registered\n", irq);
+	}
+
+	irq = platform_get_irq_byname_optional(pdev, "chg-state-change");
+	if (irq > 0) {
+		ret = devm_request_threaded_irq(dev, irq, NULL, pmi632_usbin_irq_handler,
+						IRQF_ONESHOT, "pmi632-chg-state", pb);
+		if (ret)
+			dev_warn(dev, "Failed to request chg-state-change IRQ %d: %d\n", irq, ret);
+	}
+
 	schedule_delayed_work(&pb->poll_work,
 			      msecs_to_jiffies(pb->gauge_anchored ? PMI632_POLL_INTERVAL_MS : PMI632_INIT_POLL_MS));
 

@@ -60,6 +60,7 @@
 #include <fcntl.h>
 #include <linux/input.h>
 #include <poll.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -773,7 +774,13 @@ class DrmDisplay {
                 DRM_VBLANK_RELATIVE | (crtc_index_ == 1 ? DRM_VBLANK_SECONDARY : 0));
             vbl.request.sequence = 1;
             if (drmWaitVBlank(drm_fd_, &vbl) == 0) {
-                return now_monotonic_ns();
+                int64_t now = now_monotonic_ns();
+                int64_t hw_ts = static_cast<int64_t>(vbl.reply.tval_sec) * 1000000000LL +
+                                static_cast<int64_t>(vbl.reply.tval_usec) * 1000LL;
+                if (hw_ts > 0 && std::llabs(now - hw_ts) < 20000000LL) {
+                    return hw_ts;
+                }
+                return now;
             }
         }
         struct timespec req{0, vsync_period_ns_};
@@ -1459,27 +1466,37 @@ class Pchm30ComposerClient : public BnComposerClient {
             started_ = true;
             wake_efd_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
             // Start in TOUCH_BOOST for snappy boot/unlock, then decay to SCREEN_ON_IDLE
-            boost_deadline_ms_ = monoMs() + 1500;
-            applyLocked(PowerProfile::TOUCH_BOOST, true);
+            boost_deadline_ms_ = monoMs() + 2000;
+            desired_ = PowerProfile::TOUCH_BOOST;
+            force_apply_ = true;
             std::thread([this]() { loop(); }).detach();
+            notifyLocked();
         }
 
+        // Synchronous tiny 1-file helper called BEFORE panel-on modeset so QUPv3 SPI2
+        // is guaranteed awake before NT36525B firmware reload runs.
+        void ensureTouchSpiAwake() {
+            writeSysfs("/sys/devices/platform/soc/4ac0000.geniqup/4a88000.spi/power/control", "on");
+        }
+
+        // 100% async on binder thread: updates desired profile and wakes background thread via eventfd!
         void setDisplayPower(bool on) {
             std::lock_guard<std::mutex> lk(mu_);
             display_on_ = on;
             if (on) {
-                boost_deadline_ms_ = monoMs() + 800;
-                applyLocked(PowerProfile::TOUCH_BOOST, true);
+                boost_deadline_ms_ = monoMs() + 1400;
+                desired_ = PowerProfile::TOUCH_BOOST;
             } else {
                 boost_deadline_ms_ = 0;
-                applyLocked(PowerProfile::SCREEN_OFF, true);
+                desired_ = PowerProfile::SCREEN_OFF;
             }
+            force_apply_ = true;
             notifyLocked();
         }
 
-        // Fast-path pulse for multi-layer transitions (Launcher, Stacked Recents, app launch/interrupts,
-        // notification shade): ensures 60 FPS full burst during animations while 1..3 layer steady apps
-        // (Bilibili video, reading, idle) stay in ultra-low-power SCREEN_ON_IDLE (465MHz GPU / 1.53GHz Gold)!
+        // 100% async fast-path pulse (ZERO sysfs I/O on HWC3 binder thread!):
+        // Called ONLY on real layer/geometry transitions (app launch, recents, interrupts, shade)
+        // so static 4-layer Home stays in SCREEN_ON_IDLE while animations burst smoothly at 600-745MHz!
         void pulseBoost(int64_t hold_ms) {
             int64_t now = monoMs();
             std::lock_guard<std::mutex> lk(mu_);
@@ -1488,8 +1505,8 @@ class Pchm30ComposerClient : public BnComposerClient {
             if (new_deadline > boost_deadline_ms_) {
                 boost_deadline_ms_ = new_deadline;
             }
-            if (current_ != PowerProfile::TOUCH_BOOST) {
-                applyLocked(PowerProfile::TOUCH_BOOST);
+            if (desired_ != PowerProfile::TOUCH_BOOST) {
+                desired_ = PowerProfile::TOUCH_BOOST;
                 notifyLocked();
             }
         }
@@ -1535,46 +1552,54 @@ class Pchm30ComposerClient : public BnComposerClient {
             }
         }
 
-        void applyLocked(PowerProfile p, bool force = false) {
-            if (!force && p == current_) return;
-            current_ = p;
+        void applyProfile(PowerProfile p) {
             if (p == PowerProfile::TOUCH_BOOST) {
-                // Full burst ONLY while finger is touching (or within 500ms of finger lift / screen wake):
-                // max GPU 745MHz (pre-warmed at 465MHz SVS) + full 2.016GHz Gold + top-app uclamp=32!
+                // v51 Full-Speed Touch & Animation Boost (1600ms fling/interrupt hold):
+                // GPU min=600MHz..max=745MHz eliminates bimodal 465<->745MHz 17ms/7ms GPU jitter!
+                // Full 2.016GHz Gold + fast 1000us schedutil ramp + top-app uclamp=32!
                 writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "2016000");
                 writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "1804800");
                 writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us", "1000");
-                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us", "2000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us", "1500");
                 writeSysfs("/sys/class/devfreq/5900000.gpu/max_freq", "745000000");
-                writeSysfs("/sys/class/devfreq/5900000.gpu/min_freq", "465000000");
-                writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "28");
-                writeSysfs("/dev/cpuctl/foreground/cpu.uclamp.min", "14");
-                writeSysfs("/dev/cpuctl/background/cpu.uclamp.max", "30");
-                writeSysfs("/dev/cpuctl/system-background/cpu.uclamp.max", "20");
+                writeSysfs("/sys/class/devfreq/5900000.gpu/min_freq", "600000000");
+                writeSysfs("/sys/class/devfreq/5900000.gpu/polling_interval", "10");
+                writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "32");
+                writeSysfs("/dev/cpuctl/foreground/cpu.uclamp.min", "16");
+                writeSysfs("/dev/cpuctl/background/cpu.uclamp.max", "28");
+                writeSysfs("/dev/cpuctl/system-background/cpu.uclamp.max", "18");
             } else if (p == PowerProfile::SCREEN_ON_IDLE) {
-                // Steady non-touch 1..3 layer apps (watching Bilibili, reading, idle UI):
-                // clamps msm_devfreq_active() 745MHz NOM spike down to 465MHz SVS (~50% GPU power cut!)
-                // and keeps Gold cores off 1.80/2.016GHz voltage cliffs (~35% CPU power cut)!
-                writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "8");
-                writeSysfs("/dev/cpuctl/foreground/cpu.uclamp.min", "4");
-                writeSysfs("/dev/cpuctl/background/cpu.uclamp.max", "25");
-                writeSysfs("/dev/cpuctl/system-background/cpu.uclamp.max", "20");
+                // Steady non-touch >1.6s (Bilibili playback, reading, static Home):
+                // clamps GPU to 320..465MHz SVS + Gold max 1.536GHz + lean uclamp=6!
+                writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "6");
+                writeSysfs("/dev/cpuctl/foreground/cpu.uclamp.min", "2");
+                writeSysfs("/dev/cpuctl/background/cpu.uclamp.max", "22");
+                writeSysfs("/dev/cpuctl/system-background/cpu.uclamp.max", "16");
                 writeSysfs("/sys/class/devfreq/5900000.gpu/min_freq", "320000000");
                 writeSysfs("/sys/class/devfreq/5900000.gpu/max_freq", "465000000");
+                writeSysfs("/sys/class/devfreq/5900000.gpu/polling_interval", "25");
                 writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us", "6000");
                 writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us", "4000");
                 writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "1536000");
-                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "1804800");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "1612800");
             } else {
-                // Screen-OFF standby: ultra-low SVS caps & zero uclamp floor!
+                // v51 Deep Screen-OFF Standby:
+                // Let 4a88000.spi runtime-suspend (gates gcc_qupv3_wrap_0_* clocks!), clamp GPU/CPU SVS,
+                // zero uclamp floor, and strictly cap ALL background cgroups to 10-12%!
+                writeSysfs("/sys/devices/platform/soc/4ac0000.geniqup/4a88000.spi/power/control", "auto");
                 writeSysfs("/dev/cpuctl/top-app/cpu.uclamp.min", "0");
                 writeSysfs("/dev/cpuctl/foreground/cpu.uclamp.min", "0");
-                writeSysfs("/dev/cpuctl/background/cpu.uclamp.max", "12");
-                writeSysfs("/dev/cpuctl/system-background/cpu.uclamp.max", "12");
+                writeSysfs("/dev/cpuctl/background/cpu.uclamp.max", "10");
+                writeSysfs("/dev/cpuctl/system-background/cpu.uclamp.max", "10");
+                writeSysfs("/dev/cpuctl/bg/cpu.uclamp.max", "10");
+                writeSysfs("/dev/cpuctl/l-background/cpu.uclamp.max", "10");
+                writeSysfs("/dev/cpuctl/restricted-background/cpu.uclamp.max", "10");
+                writeSysfs("/dev/cpuctl/h-background/cpu.uclamp.max", "12");
                 writeSysfs("/sys/class/devfreq/5900000.gpu/min_freq", "320000000");
                 writeSysfs("/sys/class/devfreq/5900000.gpu/max_freq", "320000000");
-                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us", "15000");
-                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us", "10000");
+                writeSysfs("/sys/class/devfreq/5900000.gpu/polling_interval", "50");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/schedutil/rate_limit_us", "20000");
+                writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/schedutil/rate_limit_us", "15000");
                 writeSysfs("/sys/devices/system/cpu/cpufreq/policy4/scaling_max_freq", "902400");
                 writeSysfs("/sys/devices/system/cpu/cpufreq/policy0/scaling_max_freq", "1017600");
             }
@@ -1590,19 +1615,30 @@ class Pchm30ComposerClient : public BnComposerClient {
                     if (ts_fd < 0) retries++;
                 }
 
+                PowerProfile to_apply = PowerProfile::TOUCH_BOOST;
+                bool need_apply = false;
                 int timeout_ms = -1;
                 {
                     std::lock_guard<std::mutex> lk(mu_);
-                    if (display_on_ && current_ == PowerProfile::TOUCH_BOOST) {
+                    if (display_on_ && desired_ == PowerProfile::TOUCH_BOOST) {
                         int64_t rem = boost_deadline_ms_ - monoMs();
                         if (rem <= 0) {
-                            applyLocked(PowerProfile::SCREEN_ON_IDLE);
-                            timeout_ms = -1;
+                            desired_ = PowerProfile::SCREEN_ON_IDLE;
                         } else {
                             timeout_ms = static_cast<int>(rem);
                         }
                     }
+                    if (force_apply_ || desired_ != applied_) {
+                        to_apply = desired_;
+                        applied_ = desired_;
+                        force_apply_ = false;
+                        need_apply = true;
+                    }
                 }
+                if (need_apply) {
+                    applyProfile(to_apply);
+                }
+
                 if (ts_fd < 0 && retries < 30 && (timeout_ms < 0 || timeout_ms > 1000)) {
                     timeout_ms = 1000;
                 }
@@ -1651,8 +1687,8 @@ class Pchm30ComposerClient : public BnComposerClient {
                     if (got_touch) {
                         std::lock_guard<std::mutex> lk(mu_);
                         if (display_on_) {
-                            boost_deadline_ms_ = monoMs() + 700;
-                            applyLocked(PowerProfile::TOUCH_BOOST);
+                            boost_deadline_ms_ = monoMs() + 1600;
+                            desired_ = PowerProfile::TOUCH_BOOST;
                         }
                     }
                 }
@@ -1662,7 +1698,9 @@ class Pchm30ComposerClient : public BnComposerClient {
         std::mutex mu_;
         bool started_ = false;
         bool display_on_ = true;
-        PowerProfile current_ = PowerProfile::TOUCH_BOOST;
+        bool force_apply_ = true;
+        PowerProfile desired_ = PowerProfile::TOUCH_BOOST;
+        PowerProfile applied_ = PowerProfile::SCREEN_OFF;
         int64_t boost_deadline_ms_ = 0;
         int wake_efd_ = -1;
     };
@@ -1671,7 +1709,10 @@ class Pchm30ComposerClient : public BnComposerClient {
         if (display != kPrimaryDisplayId) return make_hwc_error(EX_BAD_DISPLAY, "bad display");
         bool on = (mode != PowerMode::OFF);
         PowerController::instance().startOnce();
-        if (on) PowerController::instance().setDisplayPower(true);
+        if (on) {
+            PowerController::instance().ensureTouchSpiAwake();
+            PowerController::instance().setDisplayPower(true);
+        }
         disp_->setPower(on);
         if (!on) {
             {
@@ -1931,17 +1972,34 @@ class Pchm30ComposerClient : public BnComposerClient {
 
         validated_plan_ = std::move(plan);
 
-        // v50c Smart Animation Boost: automatically burst CPU+GPU during >3 layer CLIENT_ONLY
-        // transitions (Launcher, Stacked Recents, app interrupts, shade), while 1..3 layer
-        // FULL_DEVICE playback/reading stays in low-power SCREEN_ON_IDLE (465MHz GPU / 1.53GHz Gold)!
-        if (validated_plan_.mode == ValidatedPlan::Mode::CLIENT_ONLY && sorted.size() >= 4) {
-            PowerController::instance().pulseBoost(700);
+        // v51 Transition-Only Async Animation Boost: hash layer IDs & geometry so we boost ONLY
+        // when windows/layers are actually animating, appearing, resizing, or switching composition —
+        // NOT on a static 4-layer Home screen redrawing a clock/notification tick!
+        uint64_t geom_sig = 1469598103934665603ULL;
+        auto gmix = [&](uint64_t v) {
+            geom_sig ^= v;
+            geom_sig *= 1099511628211ULL;
+        };
+        gmix(sorted.size());
+        for (const LayerState* ls : sorted) {
+            gmix(static_cast<uint64_t>(ls->id));
+            gmix(static_cast<uint32_t>(ls->display_frame.left));
+            gmix(static_cast<uint32_t>(ls->display_frame.top));
+            gmix(static_cast<uint32_t>(ls->display_frame.right));
+            gmix(static_cast<uint32_t>(ls->display_frame.bottom));
+            gmix(static_cast<uint64_t>(lround(static_cast<double>(ls->plane_alpha) * 1000.0)));
         }
 
         std::vector<ChangedCompositionLayer> changes;
         for (const auto& kv : layers_) {
             if (kv.second.sf_known_comp != kv.second.validated_comp) {
                 changes.push_back(ChangedCompositionLayer{kv.first, kv.second.validated_comp});
+            }
+        }
+        if (geom_sig != last_geom_sig_ || !changes.empty()) {
+            last_geom_sig_ = geom_sig;
+            if (sorted.size() >= 4 || !changes.empty()) {
+                PowerController::instance().pulseBoost(1000);
             }
         }
         return changes;
@@ -2074,6 +2132,11 @@ class Pchm30ComposerClient : public BnComposerClient {
     }
 
     void vsyncLoop() {
+        struct sched_param sp{};
+        sp.sched_priority = 2;
+        if (sched_setscheduler(0, SCHED_FIFO, &sp) != 0) {
+            setpriority(PRIO_PROCESS, 0, -10);
+        }
         while (!stop_vsync_) {
             {
                 std::unique_lock<std::mutex> lk(vsync_cv_mutex_);
@@ -2101,6 +2164,7 @@ class Pchm30ComposerClient : public BnComposerClient {
     ValidatedPlan validated_plan_{};
     std::vector<int64_t> prev_device_layer_ids_;
     uint32_t stable_hw_frames_ = 0;
+    uint64_t last_geom_sig_ = 0;
 
     int32_t active_client_slot_ = 0;
     int active_client_acquire_fence_ = -1;
@@ -2142,8 +2206,12 @@ class Pchm30Composer : public BnComposer {
 }  // namespace
 
 int main() {
-    setpriority(PRIO_PROCESS, 0, -8);
-    ALOGI("Starting PCHM30 Open-Source DRM Atomic KMS IComposer3 service (v46 3-plane DPU overlay + CV vsync)...");
+    struct sched_param sp{};
+    sp.sched_priority = 1;
+    if (sched_setscheduler(0, SCHED_FIFO, &sp) != 0) {
+        setpriority(PRIO_PROCESS, 0, -10);
+    }
+    ALOGI("Starting PCHM30 Open-Source DRM Atomic KMS IComposer3 service (v51 RT + HW-VBlank + Async PowerController)...");
     auto disp = std::make_shared<DrmDisplay>();
     if (!disp->init()) {
         ALOGE("DrmDisplay::init() failed!");

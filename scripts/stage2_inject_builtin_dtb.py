@@ -390,19 +390,27 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
         if old_ispif in cm_text:
             cm_text = cm_text.replace(old_ispif, "\tif (camss->res->ispif_res) {", 1)
             cm_changed = True
-        old_slink = (
+        old_slink_612 = (
             "\t\t\tret = media_create_pad_link(sensor, i,\n"
             "\t\t\t\tinput, MSM_CSIPHY_PAD_SINK,\n"
             "\t\t\t\tMEDIA_LNK_FL_IMMUTABLE | MEDIA_LNK_FL_ENABLED);"
         )
-        new_slink = (
-            "\t\t\t/* pchm30_mutable_sensor_link: allow rear hi846 and front s5k3p9sp to share CSIPHY0 via MIPI mux */\n"
-            "\t\t\tret = media_create_pad_link(sensor, i,\n"
-            "\t\t\t\tinput, MSM_CSIPHY_PAD_SINK,\n"
-            "\t\t\t\t0);"
+        old_slink_618 = (
+            "\t\tret = media_create_pad_link(sensor, i, input,\n"
+            "\t\t\t\t\t    MSM_CSIPHY_PAD_SINK,\n"
+            "\t\t\t\t\t    MEDIA_LNK_FL_IMMUTABLE | MEDIA_LNK_FL_ENABLED);"
         )
-        if old_slink in cm_text:
-            cm_text = cm_text.replace(old_slink, new_slink, 1)
+        new_slink = (
+            "\t\t/* pchm30_mutable_sensor_link: allow rear hi846 and front s5k3p9sp to share CSIPHY0 via MIPI mux */\n"
+            "\t\tret = media_create_pad_link(sensor, i, input,\n"
+            "\t\t\t\t\t    MSM_CSIPHY_PAD_SINK,\n"
+            "\t\t\t\t\t    0);"
+        )
+        if old_slink_612 in cm_text:
+            cm_text = cm_text.replace(old_slink_612, new_slink, 1)
+            cm_changed = True
+        elif old_slink_618 in cm_text:
+            cm_text = cm_text.replace(old_slink_618, new_slink, 1)
             cm_changed = True
         elif "pchm30_mutable_sensor_link" not in cm_text:
             raise SystemExit("[FATAL] Could not locate sensor->csiphy media_create_pad_link in camss.c")
@@ -749,9 +757,83 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                 "\t\tdisable_irq(csiphy->irq);\n"
                 "\t}\n"
             )
-            if old_cp not in cp_text:
+            old_cp_618 = (
+                "\t\tret = pm_runtime_resume_and_get(dev);\n"
+                "\t\tif (ret < 0)\n"
+                "\t\t\treturn ret;\n\n"
+                "\t\tret = regulator_bulk_enable(csiphy->num_supplies,\n"
+                "\t\t\t\t\t    csiphy->supplies);\n"
+                "\t\tif (ret < 0) {\n"
+                "\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\treturn ret;\n"
+                "\t\t}\n\n"
+                "\t\tret = csiphy_set_clock_rates(csiphy);\n"
+                "\t\tif (ret < 0) {\n"
+                "\t\t\tregulator_bulk_disable(csiphy->num_supplies,\n"
+                "\t\t\t\t\t       csiphy->supplies);\n"
+                "\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\treturn ret;\n"
+                "\t\t}\n\n"
+                "\t\tret = camss_enable_clocks(csiphy->nclocks, csiphy->clock, dev);\n"
+                "\t\tif (ret < 0) {\n"
+                "\t\t\tregulator_bulk_disable(csiphy->num_supplies,\n"
+                "\t\t\t\t\t       csiphy->supplies);\n"
+                "\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\treturn ret;\n"
+                "\t\t}\n\n"
+                "\t\tenable_irq(csiphy->irq);\n\n"
+                "\t\tcsiphy->res->hw_ops->reset(csiphy);\n\n"
+                "\t\tcsiphy->res->hw_ops->hw_version_read(csiphy, dev);\n"
+                "\t} else {\n"
+                "\t\tdisable_irq(csiphy->irq);\n\n"
+                "\t\tcamss_disable_clocks(csiphy->nclocks, csiphy->clock);\n\n"
+                "\t\tregulator_bulk_disable(csiphy->num_supplies, csiphy->supplies);\n\n"
+                "\t\tpm_runtime_put_sync(dev);\n"
+                "\t}\n"
+            )
+            new_cp_618 = (
+                "\t\t/* pchm30_csiphy_clk_keep: keep CSIPHY clocks & supplies warm on SM6125 so close(vfd) never resets SoC */\n"
+                "\t\t{\n"
+                "\t\t\tstatic unsigned long pchm30_csiphy_on;\n"
+                "\t\t\tif (!(pchm30_csiphy_on & BIT(csiphy->id))) {\n"
+                "\t\t\t\tret = pm_runtime_resume_and_get(dev);\n"
+                "\t\t\t\tif (ret < 0)\n"
+                "\t\t\t\t\treturn ret;\n"
+                "\t\t\t\tret = regulator_bulk_enable(csiphy->num_supplies, csiphy->supplies);\n"
+                "\t\t\t\tif (ret < 0) {\n"
+                "\t\t\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\t\t\treturn ret;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t\tret = csiphy_set_clock_rates(csiphy);\n"
+                "\t\t\t\tif (ret < 0) {\n"
+                "\t\t\t\t\tregulator_bulk_disable(csiphy->num_supplies, csiphy->supplies);\n"
+                "\t\t\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\t\t\treturn ret;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t\tret = camss_enable_clocks(csiphy->nclocks, csiphy->clock, dev);\n"
+                "\t\t\t\tif (ret < 0) {\n"
+                "\t\t\t\t\tregulator_bulk_disable(csiphy->num_supplies, csiphy->supplies);\n"
+                "\t\t\t\t\tpm_runtime_put_sync(dev);\n"
+                "\t\t\t\t\treturn ret;\n"
+                "\t\t\t\t}\n"
+                "\t\t\t\tpchm30_csiphy_on |= BIT(csiphy->id);\n"
+                "\t\t\t} else {\n"
+                "\t\t\t\tcsiphy_set_clock_rates(csiphy);\n"
+                "\t\t\t}\n"
+                "\t\t}\n\n"
+                "\t\tenable_irq(csiphy->irq);\n\n"
+                "\t\tcsiphy->res->hw_ops->reset(csiphy);\n\n"
+                "\t\tcsiphy->res->hw_ops->hw_version_read(csiphy, dev);\n"
+                "\t} else {\n"
+                "\t\tdisable_irq(csiphy->irq);\n"
+                "\t}\n"
+            )
+            if old_cp in cp_text:
+                cp_text = cp_text.replace(old_cp, new_cp, 1)
+            elif old_cp_618 in cp_text:
+                cp_text = cp_text.replace(old_cp_618, new_cp_618, 1)
+            else:
                 raise SystemExit("[FATAL] Could not locate csiphy_set_power block in camss-csiphy.c")
-            cp_text = cp_text.replace(old_cp, new_cp, 1)
             csiphy_c.write_text(cp_text, encoding="utf-8")
             print("[PASS] Patched drivers/media/platform/qcom/camss/camss-csiphy.c (keep clocks warm across close(vfd))")
 

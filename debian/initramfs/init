@@ -1,0 +1,107 @@
+#!/bin/busybox sh
+# PCHM30 Native Debian 13 (Trixie) ARM64 Initramfs
+# Mounts unencrypted /dev/sda10 (userdata), loop-mounts /data/debian/debian-pchm30.img,
+# exposes /mnt/android-data for shared storage, and switch_roots cleanly into Debian /sbin/init.
+
+/bin/busybox --install -s /bin
+
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mkdir -p /dev /proc /sys /run /host_data /newroot
+
+mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs tmpfs /run
+
+echo "[pchm30-debian-initrd] Starting initramfs on $(uname -r)" > /dev/kmsg
+
+# Keep SM6125 awake (avoid broken S3 suspend) and UFS safe (disable SKhynix Hibern8)
+echo pchm30_no_deep_sleep > /sys/power/wake_lock 2>/dev/null || true
+echo 0 > /sys/devices/platform/soc/4804000.ufshc/spm_lvl 2>/dev/null || true
+echo 0 > /sys/devices/platform/soc/4804000.ufshc/rpm_lvl 2>/dev/null || true
+
+# Find userdata partition (sda10 on PCHM30 UFS)
+find_userdata() {
+    for p in /sys/block/sd*/sd*/uevent; do
+        [ -f "$p" ] || continue
+        if grep -q '^PARTNAME=userdata$' "$p" 2>/dev/null; then
+            devname=$(grep '^DEVNAME=' "$p" | cut -d= -f2)
+            if [ -b "/dev/$devname" ]; then
+                echo "/dev/$devname"
+                return 0
+            fi
+        fi
+    done
+    [ -b /dev/sda10 ] && echo "/dev/sda10" && return 0
+    return 1
+}
+
+UDATA=""
+i=0
+while [ $i -lt 150 ]; do
+    UDATA=$(find_userdata)
+    if [ -n "$UDATA" ]; then
+        break
+    fi
+    sleep 0.1
+    i=$((i + 1))
+done
+
+emergency_usb_shell() {
+    REASON="$1"
+    echo "[pchm30-debian-initrd] EMERGENCY: $REASON" > /dev/kmsg
+    if [ -d /host_data/debian ]; then
+        dmesg > /host_data/debian/initrd_emergency.log 2>/dev/null || true
+        sync
+    fi
+    # Bring up USB RNDIS gadget at 172.16.42.1 for recovery/debug
+    mount -t configfs none /sys/kernel/config 2>/dev/null || true
+    G=/sys/kernel/config/usb_gadget/g1
+    mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/rndis.usb0" 2>/dev/null || true
+    echo 0x18d1 > "$G/idVendor" 2>/dev/null || true
+    echo 0xd001 > "$G/idProduct" 2>/dev/null || true
+    echo "PCHM30-Debian-Rescue" > "$G/strings/0x409/product" 2>/dev/null || true
+    echo "5b6c7899" > "$G/strings/0x409/serialnumber" 2>/dev/null || true
+    ln -sf "$G/functions/rndis.usb0" "$G/configs/c.1/" 2>/dev/null || true
+    UDC=$(ls /sys/class/udc 2>/dev/null | head -n 1)
+    [ -n "$UDC" ] && echo "$UDC" > "$G/UDC" 2>/dev/null || true
+    sleep 1
+    ip link set usb0 up 2>/dev/null || ifconfig usb0 up 2>/dev/null || true
+    ip addr add 172.16.42.1/24 dev usb0 2>/dev/null || ifconfig usb0 172.16.42.1 netmask 255.255.255.0 up 2>/dev/null || true
+    telnetd -l /bin/sh -p 23 2>/dev/null || true
+    exec /bin/sh
+}
+
+if [ -z "$UDATA" ]; then
+    emergency_usb_shell "userdata block device not found"
+fi
+
+echo "[pchm30-debian-initrd] Found userdata at $UDATA, mounting /host_data..." > /dev/kmsg
+if ! mount -t ext4 -o rw,noatime "$UDATA" /host_data; then
+    emergency_usb_shell "failed to mount $UDATA as ext4"
+fi
+
+IMG="/host_data/debian/debian-pchm30.img"
+if [ ! -f "$IMG" ]; then
+    emergency_usb_shell "rootfs image $IMG not found"
+fi
+
+[ -e /dev/loop0 ] || mknod /dev/loop0 b 7 0 2>/dev/null || true
+if ! losetup /dev/loop0 "$IMG"; then
+    emergency_usb_shell "losetup /dev/loop0 $IMG failed"
+fi
+
+if ! mount -t ext4 -o rw,noatime /dev/loop0 /newroot; then
+    emergency_usb_shell "failed to mount /dev/loop0 on /newroot"
+fi
+
+mkdir -p /newroot/mnt/android-data /newroot/dev /newroot/proc /newroot/sys /newroot/run
+mount --move /host_data /newroot/mnt/android-data 2>/dev/null || true
+mount --move /dev /newroot/dev
+mount --move /proc /newroot/proc
+mount --move /sys /newroot/sys
+mount --move /run /newroot/run
+
+echo "[pchm30-debian-initrd] switch_root -> /newroot /sbin/init" > /newroot/dev/kmsg
+exec switch_root /newroot /sbin/init
+emergency_usb_shell "switch_root failed"

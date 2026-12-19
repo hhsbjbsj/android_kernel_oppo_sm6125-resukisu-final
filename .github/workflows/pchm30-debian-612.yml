@@ -155,21 +155,21 @@ jobs:
           os.makedirs("/tmp/bb_arm64", exist_ok=True)
           subprocess.run(["dpkg-deb", "-x", "/tmp/busybox-arm64.deb", "/tmp/bb_arm64"], check=True)
           bb = None
-          for root, _, files in os.walk("/tmp/bb_arm64"):
-              if "busybox" in files:
-                  bb = os.path.join(root, "busybox")
+          for cand in ("/tmp/bb_arm64/usr/bin/busybox", "/tmp/bb_arm64/bin/busybox"):
+              if os.path.isfile(cand) and open(cand, "rb").read(4) == b"\x7fELF":
+                  bb = cand
                   break
-          assert bb and os.path.isfile(bb), "busybox binary not found under /tmp/bb_arm64"
+          assert bb and os.path.getsize(bb) > 300000, f"Valid ELF busybox binary not found under /tmp/bb_arm64"
           shutil.copy2(bb, "initrd/bin/busybox")
           os.chmod("initrd/bin/busybox", 0o755)
-          print("Staged arm64 busybox:", bb, os.path.getsize("initrd/bin/busybox"), flush=True)
+          print("Staged arm64 ELF busybox:", bb, os.path.getsize("initrd/bin/busybox"), flush=True)
           PY
-          file initrd/bin/busybox
+          file initrd/bin/busybox | grep -q "ARM aarch64"
           cp overlay/debian/initramfs/init initrd/init
           chmod 0755 initrd/init
           (cd initrd && find . | cpio -o -H newc | gzip -9 > "$GITHUB_WORKSPACE/out_boot/initrd-debian.cpio.gz")
 
-          mkbootimg \
+          python3 overlay/debian/scripts/pack_boot_v1.py \
             --kernel "$GITHUB_WORKSPACE/ack/out/arch/arm64/boot/Image.gz-dtb" \
             --ramdisk "$GITHUB_WORKSPACE/out_boot/initrd-debian.cpio.gz" \
             --cmdline "console=ttyMSM0,115200n8 printk.devkmsg=on audit=0 selinux=0 pchm30_stage2_watchdog.auto_reboot_sec=0 rootwait" \
@@ -179,9 +179,7 @@ jobs:
             --second_offset 0x00000000 \
             --tags_offset 0x00000100 \
             --pagesize 4096 \
-            --header_version 1 \
-            --os_version 11.0.0 \
-            --os_patch_level 2022-05 \
+            --os_version 0x16000165 \
             -o "$GITHUB_WORKSPACE/out_boot/boot-debian.img"
 
           cp "$GITHUB_WORKSPACE/ack/out/arch/arm64/boot/Image.gz-dtb" "$GITHUB_WORKSPACE/out_boot/"
@@ -193,11 +191,11 @@ jobs:
         run: |
           set -Eeuo pipefail
           cd "$GITHUB_WORKSPACE/out_boot"
-          sha256sum boot-debian.img initrd-debian.cpio.gz > SHA256SUMS-boot.txt
+          sha256sum boot-debian.img Image.gz-dtb initrd-debian.cpio.gz > SHA256SUMS-boot.txt
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" boot-debian.img initrd-debian.cpio.gz SHA256SUMS-boot.txt --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$RELEASE_TAG" boot-debian.img Image.gz-dtb initrd-debian.cpio.gz SHA256SUMS-boot.txt --repo "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$RELEASE_TAG" boot-debian.img initrd-debian.cpio.gz SHA256SUMS-boot.txt \
+            gh release create "$RELEASE_TAG" boot-debian.img Image.gz-dtb initrd-debian.cpio.gz SHA256SUMS-boot.txt \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_REF_NAME" \
               --prerelease \

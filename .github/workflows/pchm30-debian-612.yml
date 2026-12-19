@@ -1,4 +1,4 @@
-name: PCHM30 Native Debian 13 (Trixie) ARM64 + Linux 6.12.121 Build
+name: PCHM30 Native Debian 13 (Trixie) ARM64 + Linux 6.18 LTS Build
 
 on:
   workflow_dispatch:
@@ -15,12 +15,12 @@ concurrency:
 
 env:
   ACK_REPO: https://android.googlesource.com/kernel/common
-  ACK_BRANCH: android16-6.12-lts
-  RELEASE_TAG: pchm30-debian-6.12-v1
+  ACK_BRANCH: android17-6.18-lts
+  RELEASE_TAG: pchm30-debian-6.18-v1
 
 jobs:
   build-debian-kernel:
-    name: Build Debian 6.12.121 Kernel + boot-debian.img
+    name: Build Debian 6.18 LTS Kernel + boot-debian-618.img
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     defaults:
@@ -48,10 +48,13 @@ jobs:
             build-essential pkg-config bc bison flex libssl-dev libelf-dev libdw-dev \
             zlib1g-dev libncurses-dev device-tree-compiler dwarves cpio zstd rsync \
             ccache python3 mkbootimg busybox-static qemu-user-static binfmt-support
-          CLANG_VER=19
-          if ! sudo apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19; then
-            CLANG_VER=18
-            sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18
+          CLANG_VER=20
+          if ! sudo apt-get install -y --no-install-recommends clang-20 lld-20 llvm-20; then
+            CLANG_VER=19
+            if ! sudo apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19; then
+              CLANG_VER=18
+              sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18
+            fi
           fi
           sudo mkdir -p /opt/clang-llvm/bin
           for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-size llvm-strip llvm-as; do
@@ -65,11 +68,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.ccache
-          key: pchm30-debian612-${{ hashFiles('overlay/kernel/pchm30_612_gki.fragment', 'overlay/kernel/pchm30_debian_612.fragment') }}
+          key: pchm30-debian618-${{ hashFiles('overlay/kernel/pchm30_612_gki.fragment', 'overlay/kernel/pchm30_debian_612.fragment') }}
           restore-keys: |
-            pchm30-debian612-
-            pchm30-gki612-pchm30-
-            pchm30-gki612-
+            pchm30-debian618-
 
       - name: Stage PCHM30 6.12 DTS and Debian config fragment
         run: |
@@ -200,8 +201,8 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_REF_NAME" \
               --prerelease \
-              --title "PCHM30 Native Debian 13 (Trixie) ARM64 + Linux 6.12.121 (v1)" \
-              --notes "Native Debian 13 (Trixie) ARM64 + Phosh Wayland Mobile Desktop + Mesa Freedreno Adreno 610 + Linux 6.12.121 for OPPO A11x (PCHM30)."
+              --title "PCHM30 Native Denial/Debian 13 ARM64 + Linux 6.18 LTS (v1)" \
+              --notes "Native Denial 0.7.5 + Debian 13 (Trixie) ARM64 + Droidloom + Linux 6.18 LTS for OPPO A11x (PCHM30)."
           fi
 
       - name: Upload boot-debian.img artifact

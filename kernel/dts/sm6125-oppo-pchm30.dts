@@ -872,42 +872,42 @@
 	};
 };
 
-&CPU0 {
+&cpu0 {
 	qcom,freq-domain = <&cpufreq_hw 0>;
 	cpu-idle-states = <&LITTLE_CPU_SLEEP_0>;
 };
 
-&CPU1 {
+&cpu1 {
 	qcom,freq-domain = <&cpufreq_hw 0>;
 	cpu-idle-states = <&LITTLE_CPU_SLEEP_0>;
 };
 
-&CPU2 {
+&cpu2 {
 	qcom,freq-domain = <&cpufreq_hw 0>;
 	cpu-idle-states = <&LITTLE_CPU_SLEEP_0>;
 };
 
-&CPU3 {
+&cpu3 {
 	qcom,freq-domain = <&cpufreq_hw 0>;
 	cpu-idle-states = <&LITTLE_CPU_SLEEP_0>;
 };
 
-&CPU4 {
+&cpu4 {
 	qcom,freq-domain = <&cpufreq_hw 1>;
 	cpu-idle-states = <&BIG_CPU_SLEEP_0>;
 };
 
-&CPU5 {
+&cpu5 {
 	qcom,freq-domain = <&cpufreq_hw 1>;
 	cpu-idle-states = <&BIG_CPU_SLEEP_0>;
 };
 
-&CPU6 {
+&cpu6 {
 	qcom,freq-domain = <&cpufreq_hw 1>;
 	cpu-idle-states = <&BIG_CPU_SLEEP_0>;
 };
 
-&CPU7 {
+&cpu7 {
 	qcom,freq-domain = <&cpufreq_hw 1>;
 	cpu-idle-states = <&BIG_CPU_SLEEP_0>;
 };

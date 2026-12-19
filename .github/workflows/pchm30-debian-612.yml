@@ -206,32 +206,43 @@ jobs:
           cp "$GITHUB_WORKSPACE/ack/out/arch/arm64/boot/Image.gz-dtb" "$GITHUB_WORKSPACE/out_boot/"
           ls -lh "$GITHUB_WORKSPACE/out_boot/"
 
+      - name: Upload boot-debian.img artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pchm30-debian-618-boot
+          path: |
+            out_boot/boot-debian.img
+            out_boot/Image.gz-dtb
+            out_boot/initrd-debian.cpio.gz
+            reports/debian_resolved.config
+
       - name: Publish boot-debian.img directly to Release
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
           cd "$GITHUB_WORKSPACE/out_boot"
           sha256sum boot-debian.img Image.gz-dtb initrd-debian.cpio.gz > SHA256SUMS-boot.txt
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" boot-debian.img Image.gz-dtb initrd-debian.cpio.gz SHA256SUMS-boot.txt --repo "$GITHUB_REPOSITORY" --clobber
-          else
-            gh release create "$RELEASE_TAG" boot-debian.img Image.gz-dtb initrd-debian.cpio.gz SHA256SUMS-boot.txt \
-              --repo "$GITHUB_REPOSITORY" \
-              --target "$GITHUB_REF_NAME" \
-              --prerelease \
-              --title "PCHM30 Native Denial/Debian 13 ARM64 + Linux 6.18 LTS (v1)" \
-              --notes "Native Denial 0.7.5 + Debian 13 (Trixie) ARM64 + Droidloom + Linux 6.18 LTS for OPPO A11x (PCHM30)."
-          fi
-
-      - name: Upload boot-debian.img artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: pchm30-debian-boot
-          path: |
-            out_boot/boot-debian.img
-            out_boot/initrd-debian.cpio.gz
-            reports/debian_resolved.config
+          for attempt in 1 2 3 4 5; do
+            if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              if gh release upload "$RELEASE_TAG" boot-debian.img Image.gz-dtb initrd-debian.cpio.gz SHA256SUMS-boot.txt --repo "$GITHUB_REPOSITORY" --clobber; then
+                exit 0
+              fi
+            else
+              if gh release create "$RELEASE_TAG" boot-debian.img Image.gz-dtb initrd-debian.cpio.gz SHA256SUMS-boot.txt \
+                --repo "$GITHUB_REPOSITORY" \
+                --target "$GITHUB_REF_NAME" \
+                --prerelease \
+                --title "PCHM30 Native Denial/Debian 13 ARM64 + Linux 6.18 LTS (v1)" \
+                --notes "Native Denial 0.7.5 + Debian 13 (Trixie) ARM64 + Droidloom + Linux 6.18 LTS for OPPO A11x (PCHM30)."; then
+                exit 0
+              fi
+            fi
+            echo "Release publish attempt $attempt failed; retrying in 10s..."
+            sleep 10
+          done
+          exit 1
 
   build-debian-rootfs:
     name: Build Debian 13 (Trixie) ARM64 + Phosh RootFS

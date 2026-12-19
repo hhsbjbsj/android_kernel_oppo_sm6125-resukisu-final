@@ -230,8 +230,7 @@ static int pmi632_vib_probe(struct platform_device *pdev)
 
 	mutex_init(&vib->lock);
 	INIT_WORK(&vib->work, pmi632_vib_work);
-	hrtimer_init(&vib->timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
-	vib->timer.function = pmi632_vib_timer_fn;
+	hrtimer_setup(&vib->timer, pmi632_vib_timer_fn, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 
 	/* Ensure motor is off on boot */
 	pmi632_vib_set_hw(vib, false);

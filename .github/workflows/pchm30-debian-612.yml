@@ -130,12 +130,29 @@ jobs:
             --kernel-dir "$GITHUB_WORKSPACE/ack" \
             --dtb "$GITHUB_WORKSPACE/ack/out/arch/arm64/boot/dts/qcom/sm6125-oppo-pchm30.dtb"
 
-      - name: Compile Debian 6.12.121 Image.gz-dtb
+      - name: Compile Debian 6.18 LTS Image.gz-dtb
         run: |
           set -Eeuo pipefail
           cd ack
           export CCACHE_DIR="$HOME/.ccache"
           export CCACHE_MAXSIZE="5G"
+          # Fast-fail smoke compile of all 15 PCHM30 custom/patched object files first (~30s!)
+          make O=out ARCH=arm64 CC="ccache clang" LLVM=1 LLVM_IAS=1 -j"$(nproc)" -k \
+            drivers/leds/vibrator-oppo-pmi632-ldo.o \
+            drivers/gpu/drm/panel/panel-oppo-nt36525b-boe.o \
+            drivers/input/touchscreen/touch-oppo-nt36525b-spi.o \
+            drivers/power/supply/power-oppo-pmi632-battery.o \
+            sound/soc/codecs/aw87339-oppo-pa.o \
+            drivers/misc/ashmem-pchm30-compat.o \
+            drivers/media/i2c/pchm30_s5k3p9sp.o \
+            drivers/media/i2c/hi846.o \
+            drivers/media/platform/qcom/camss/camss.o \
+            drivers/media/platform/qcom/camss/camss-csiphy.o \
+            drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.o \
+            drivers/net/wireless/ath/ath10k/mac.o \
+            drivers/clk/qcom/clk-smd-rpm.o \
+            drivers/cpufreq/qcom-cpufreq-hw.o \
+            drivers/ufs/host/ufs-qcom.o
           make O=out ARCH=arm64 CC="ccache clang" LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image Image.gz
           cat out/arch/arm64/boot/Image.gz out/arch/arm64/boot/dts/qcom/sm6125-oppo-pchm30.dtb > out/arch/arm64/boot/Image.gz-dtb
           ls -lh out/arch/arm64/boot/Image.gz-dtb

@@ -1,0 +1,289 @@
+name: PCHM30 Native Debian 13 (Trixie) ARM64 + Linux 6.12.121 Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'pchm30-debian-*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pchm30-debian-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ACK_REPO: https://android.googlesource.com/kernel/common
+  ACK_BRANCH: android16-6.12-lts
+  RELEASE_TAG: pchm30-debian-6.12-v1
+
+jobs:
+  build-debian-kernel:
+    name: Build Debian 6.12.121 Kernel + boot-debian.img
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout PCHM30 Debian overlay
+        uses: actions/checkout@v4
+        with:
+          path: overlay
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Clone Google ACK android16-6.12-lts (shallow)
+        run: |
+          set -Eeuo pipefail
+          git clone --depth=1 --branch "$ACK_BRANCH" "$ACK_REPO" ack
+          echo "ACK kernelversion: $(make -s -C ack kernelversion)"
+
+      - name: Install Clang + LLD + kernel & bootimg build tools
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config bc bison flex libssl-dev libelf-dev libdw-dev \
+            zlib1g-dev libncurses-dev device-tree-compiler dwarves cpio zstd rsync \
+            ccache python3 mkbootimg busybox-static qemu-user-static binfmt-support
+          CLANG_VER=19
+          if ! sudo apt-get install -y --no-install-recommends clang-19 lld-19 llvm-19; then
+            CLANG_VER=18
+            sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18
+          fi
+          sudo mkdir -p /opt/clang-llvm/bin
+          for tool in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-size llvm-strip llvm-as; do
+            if command -v "${tool}-${CLANG_VER}" >/dev/null 2>&1; then
+              sudo ln -sfn "$(command -v "${tool}-${CLANG_VER}")" "/opt/clang-llvm/bin/${tool}"
+            fi
+          done
+          echo "/opt/clang-llvm/bin" >> "$GITHUB_PATH"
+
+      - name: Setup ccache (reuse pchm30-gki612 cache if available)
+        uses: actions/cache@v4
+        with:
+          path: ~/.ccache
+          key: pchm30-debian612-${{ hashFiles('overlay/kernel/pchm30_612_gki.fragment', 'overlay/kernel/pchm30_debian_612.fragment') }}
+          restore-keys: |
+            pchm30-debian612-
+            pchm30-gki612-pchm30-
+            pchm30-gki612-
+
+      - name: Stage PCHM30 6.12 DTS and Debian config fragment
+        run: |
+          set -Eeuo pipefail
+          mkdir -p reports
+          python3 overlay/scripts/stage1_stage_pchm30_612.py \
+            --kernel-dir "$GITHUB_WORKSPACE/ack" \
+            --dts-src "$GITHUB_WORKSPACE/overlay/kernel/dts/sm6125-oppo-pchm30.dts" \
+            --fragment-src "$GITHUB_WORKSPACE/overlay/kernel/pchm30_612_gki.fragment" \
+            --reports-dir "$GITHUB_WORKSPACE/reports" \
+            --fast-bringup
+          python3 overlay/scripts/stage2_apply_ext4_compat.py \
+            --kernel-dir "$GITHUB_WORKSPACE/ack"
+          cp -f overlay/kernel/pchm30_debian_612.fragment ack/arch/arm64/configs/pchm30_debian_612.fragment
+
+      - name: Configure Debian 6.12.121 kernel & verify required symbols
+        run: |
+          set -Eeuo pipefail
+          cd ack
+          MAKE_ARGS=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1)
+          make "${MAKE_ARGS[@]}" gki_defconfig
+          FRAGMENTS=()
+          if [ -f arch/arm64/configs/db845c_gki_builtin.fragment ]; then
+            FRAGMENTS+=(arch/arm64/configs/db845c_gki_builtin.fragment)
+          elif [ -f arch/arm64/configs/db845c_gki.fragment ]; then
+            FRAGMENTS+=(arch/arm64/configs/db845c_gki.fragment)
+          fi
+          FRAGMENTS+=(arch/arm64/configs/pchm30_612_gki.fragment arch/arm64/configs/pchm30_debian_612.fragment)
+          scripts/kconfig/merge_config.sh -m -O out out/.config "${FRAGMENTS[@]}"
+          make "${MAKE_ARGS[@]}" olddefconfig
+          cp out/.config ../reports/debian_resolved.config
+
+          PRE_FAIL=0
+          for sym in \
+            CONFIG_ARCH_QCOM CONFIG_PINCTRL_SM6125 CONFIG_SM_GCC_6125 CONFIG_SM_DISPCC_6125 \
+            CONFIG_SM_GPUCC_6125 CONFIG_SCSI_UFS_QCOM CONFIG_USB_DWC3_QCOM CONFIG_DRM_MSM \
+            CONFIG_ATH10K_SNOC CONFIG_TOUCHSCREEN_NOVATEK_NVT_TS CONFIG_SND_SOC_WCD937X_SDW \
+            CONFIG_DEVTMPFS CONFIG_DEVTMPFS_MOUNT CONFIG_FHANDLE CONFIG_AUTOFS_FS \
+            CONFIG_SYSVIPC CONFIG_POSIX_MQUEUE CONFIG_VT CONFIG_VT_CONSOLE CONFIG_FRAMEBUFFER_CONSOLE \
+            CONFIG_USER_NS CONFIG_PID_NS CONFIG_USB_CONFIGFS_RNDIS CONFIG_EXT4_FS CONFIG_BLK_DEV_LOOP; do
+            if ! grep -qx "${sym}=y" out/.config; then
+              got=$(grep -E "^(# )?${sym}[ =]" out/.config || echo "missing")
+              echo "::error::PRECHECK failed for ${sym}: got ${got}"
+              PRE_FAIL=1
+            fi
+          done
+          test "$PRE_FAIL" -eq 0
+
+      - name: Compile SM6125 DTB & inject built-in DTB
+        run: |
+          set -Eeuo pipefail
+          cd ack
+          MAKE_ARGS=(O=out ARCH=arm64 LLVM=1 LLVM_IAS=1)
+          make "${MAKE_ARGS[@]}" -j"$(nproc)" qcom/sm6125-oppo-pchm30.dtb
+          python3 ../overlay/scripts/stage2_inject_builtin_dtb.py \
+            --kernel-dir "$GITHUB_WORKSPACE/ack" \
+            --dtb "$GITHUB_WORKSPACE/ack/out/arch/arm64/boot/dts/qcom/sm6125-oppo-pchm30.dtb"
+
+      - name: Compile Debian 6.12.121 Image.gz-dtb
+        run: |
+          set -Eeuo pipefail
+          cd ack
+          export CCACHE_DIR="$HOME/.ccache"
+          export CCACHE_MAXSIZE="5G"
+          make O=out ARCH=arm64 CC="ccache clang" LLVM=1 LLVM_IAS=1 -j"$(nproc)" Image Image.gz
+          cat out/arch/arm64/boot/Image.gz out/arch/arm64/boot/dts/qcom/sm6125-oppo-pchm30.dtb > out/arch/arm64/boot/Image.gz-dtb
+          ls -lh out/arch/arm64/boot/Image.gz-dtb
+
+      - name: Build arm64 BusyBox initramfs & pack boot-debian.img
+        run: |
+          set -Eeuo pipefail
+          set -x
+          mkdir -p out_boot initrd/bin initrd/sbin initrd/dev initrd/proc initrd/sys initrd/run initrd/host_data initrd/newroot
+          python3 - <<'PY'
+          import urllib.request, re, subprocess, os, shutil
+          url = "http://deb.debian.org/debian/pool/main/b/busybox/"
+          html = urllib.request.urlopen(url, timeout=30).read().decode("utf-8", errors="replace")
+          matches = sorted(set(re.findall(r'busybox-static_[^"]+_arm64\.deb', html)))
+          assert matches, "Could not find busybox-static arm64 deb"
+          deb = matches[-1]
+          print("Downloading", url + deb, flush=True)
+          urllib.request.urlretrieve(url + deb, "/tmp/busybox-arm64.deb")
+          os.makedirs("/tmp/bb_arm64", exist_ok=True)
+          subprocess.run(["dpkg-deb", "-x", "/tmp/busybox-arm64.deb", "/tmp/bb_arm64"], check=True)
+          bb = None
+          for root, _, files in os.walk("/tmp/bb_arm64"):
+              if "busybox" in files:
+                  bb = os.path.join(root, "busybox")
+                  break
+          assert bb and os.path.isfile(bb), "busybox binary not found under /tmp/bb_arm64"
+          shutil.copy2(bb, "initrd/bin/busybox")
+          os.chmod("initrd/bin/busybox", 0o755)
+          print("Staged arm64 busybox:", bb, os.path.getsize("initrd/bin/busybox"), flush=True)
+          PY
+          file initrd/bin/busybox
+          cp overlay/debian/initramfs/init initrd/init
+          chmod 0755 initrd/init
+          (cd initrd && find . | cpio -o -H newc | gzip -9 > "$GITHUB_WORKSPACE/out_boot/initrd-debian.cpio.gz")
+
+          mkbootimg \
+            --kernel "$GITHUB_WORKSPACE/ack/out/arch/arm64/boot/Image.gz-dtb" \
+            --ramdisk "$GITHUB_WORKSPACE/out_boot/initrd-debian.cpio.gz" \
+            --cmdline "console=ttyMSM0,115200n8 printk.devkmsg=on audit=0 selinux=0 pchm30_stage2_watchdog.auto_reboot_sec=0 rootwait" \
+            --base 0x00000000 \
+            --kernel_offset 0x00008000 \
+            --ramdisk_offset 0x01000000 \
+            --second_offset 0x00000000 \
+            --tags_offset 0x00000100 \
+            --pagesize 4096 \
+            --header_version 1 \
+            --os_version 11.0.0 \
+            --os_patch_level 2022-05 \
+            -o "$GITHUB_WORKSPACE/out_boot/boot-debian.img"
+
+          cp "$GITHUB_WORKSPACE/ack/out/arch/arm64/boot/Image.gz-dtb" "$GITHUB_WORKSPACE/out_boot/"
+          ls -lh "$GITHUB_WORKSPACE/out_boot/"
+
+      - name: Publish boot-debian.img directly to Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          cd "$GITHUB_WORKSPACE/out_boot"
+          sha256sum boot-debian.img initrd-debian.cpio.gz > SHA256SUMS-boot.txt
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" boot-debian.img initrd-debian.cpio.gz SHA256SUMS-boot.txt --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$RELEASE_TAG" boot-debian.img initrd-debian.cpio.gz SHA256SUMS-boot.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_REF_NAME" \
+              --prerelease \
+              --title "PCHM30 Native Debian 13 (Trixie) ARM64 + Linux 6.12.121 (v1)" \
+              --notes "Native Debian 13 (Trixie) ARM64 + Phosh Wayland Mobile Desktop + Mesa Freedreno Adreno 610 + Linux 6.12.121 for OPPO A11x (PCHM30)."
+          fi
+
+      - name: Upload boot-debian.img artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pchm30-debian-boot
+          path: |
+            out_boot/boot-debian.img
+            out_boot/initrd-debian.cpio.gz
+            reports/debian_resolved.config
+
+  build-debian-rootfs:
+    name: Build Debian 13 (Trixie) ARM64 + Phosh RootFS
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout PCHM30 Debian overlay
+        uses: actions/checkout@v4
+        with:
+          path: overlay
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install mmdebstrap + qemu-user-static + zstd
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mmdebstrap debian-archive-keyring qemu-user-static binfmt-support e2fsprogs zstd ca-certificates arch-test
+
+      - name: Build Debian 13 ARM64 Phosh ext4 image
+        run: |
+          set -Eeuo pipefail
+          mkdir -p out_rootfs
+          sudo bash overlay/debian/scripts/build_rootfs.sh \
+            "$GITHUB_WORKSPACE/out_rootfs/debian-pchm30.img" \
+            "$GITHUB_WORKSPACE/overlay/debian/firmware"
+          sudo chown "$(id -u):$(id -g)" "$GITHUB_WORKSPACE/out_rootfs/debian-pchm30.img"
+          zstd -T0 -6 "$GITHUB_WORKSPACE/out_rootfs/debian-pchm30.img" -o "$GITHUB_WORKSPACE/out_rootfs/debian-pchm30.img.zst"
+          rm -f "$GITHUB_WORKSPACE/out_rootfs/debian-pchm30.img"
+          ls -lh "$GITHUB_WORKSPACE/out_rootfs/"
+
+      - name: Upload Debian rootfs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pchm30-debian-rootfs
+          path: out_rootfs/debian-pchm30.img.zst
+
+  publish-release:
+    name: Publish PCHM30 Debian 13 ARM64 Release
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    needs: [build-debian-kernel, build-debian-rootfs]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pchm30-debian-boot
+          path: release_assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: pchm30-debian-rootfs
+          path: release_assets
+      - name: Generate SHA256SUMS and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -Eeuo pipefail
+          cd release_assets
+          sha256sum boot-debian.img debian-pchm30.img.zst > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" boot-debian.img debian-pchm30.img.zst SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$RELEASE_TAG" boot-debian.img debian-pchm30.img.zst SHA256SUMS.txt \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_REF_NAME" \
+              --prerelease \
+              --title "PCHM30 Native Debian 13 (Trixie) ARM64 + Linux 6.12.121 (v1)" \
+              --notes "Native Debian 13 (Trixie) ARM64 + Phosh Wayland Mobile Desktop + Mesa Freedreno Adreno 610 + Linux 6.12.121 for OPPO A11x (PCHM30). Non-destructive dual-boot via /data/debian/debian-pchm30.img."
+          fi

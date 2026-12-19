@@ -951,10 +951,16 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             m_nl = pat.search(nl_text)
             if not m_nl:
                 raise SystemExit("[FATAL] Could not locate NL80211_ATTR_SCAN_FLAGS parse in net/wireless/nl80211.c")
+            ctx_before = nl_text[max(0, m_nl.start() - 400) : m_nl.start()]
+            feat_expr = (
+                "randomness_flag"
+                if "randomness_flag" in ctx_before
+                else "(is_sched_scan ? NL80211_FEATURE_SCHED_SCAN_RANDOM_MAC_ADDR : NL80211_FEATURE_SCAN_RANDOM_MAC_ADDR)"
+            )
             patch_nl = (
                 "\t/* pchm30_strip_rand_mac: strip unsupported RANDOM_ADDR flag so Android wificond scans succeed on ath10k_snoc */\n"
                 "\tif ((*flags & NL80211_SCAN_FLAG_RANDOM_ADDR) &&\n"
-                "\t    !(wiphy->features & (is_sched_scan ? NL80211_FEATURE_SCHED_SCAN_RANDOM_MAC_ADDR : NL80211_FEATURE_SCAN_RANDOM_MAC_ADDR)))\n"
+                f"\t    !(wiphy->features & {feat_expr}))\n"
                 "\t\t*flags &= ~NL80211_SCAN_FLAG_RANDOM_ADDR;\n"
             )
             nl_text = nl_text[: m_nl.end()] + patch_nl + nl_text[m_nl.end() :]

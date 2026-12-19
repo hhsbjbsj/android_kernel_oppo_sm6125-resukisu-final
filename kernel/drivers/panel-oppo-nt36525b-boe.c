@@ -29,6 +29,9 @@
 #include <drm/drm_panel.h>
 
 /* Strong definitions in touch-oppo-nt36525b-spi.c (same TDDI chip shares LCD reset GPIO90) */
+void oppo_nt36525b_ts_notify_panel_on(void);
+void oppo_nt36525b_ts_notify_panel_off(void);
+
 void __weak oppo_nt36525b_ts_notify_panel_on(void)
 {
 }

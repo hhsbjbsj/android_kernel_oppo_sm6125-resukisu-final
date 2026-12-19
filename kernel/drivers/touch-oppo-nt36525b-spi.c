@@ -719,6 +719,9 @@ static void nvt_reload_work_fn(struct work_struct *work)
 	}
 }
 
+void oppo_nt36525b_ts_notify_panel_on(void);
+void oppo_nt36525b_ts_notify_panel_off(void);
+
 void oppo_nt36525b_ts_notify_panel_on(void)
 {
 	struct oppo_nt36525b_ts *ts = READ_ONCE(g_nvt_ts);

@@ -676,7 +676,7 @@ static int oppo_pmi632_battery_probe(struct platform_device *pdev)
 	mutex_unlock(&pb->lock);
 
 	cfg.drv_data = pb;
-	cfg.of_node = dev->of_node;
+	cfg.fwnode = dev_fwnode(dev);
 
 	pb->batt_psy = devm_power_supply_register(dev, &pmi632_batt_desc, &cfg);
 	if (IS_ERR(pb->batt_psy))

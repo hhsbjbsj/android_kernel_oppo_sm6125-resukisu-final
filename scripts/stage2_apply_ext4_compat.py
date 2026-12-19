@@ -51,11 +51,27 @@ def patch_ext4_super(kernel_dir: Path) -> None:
     print("[PASS] Applied OPPO ext4 fstab compat (async_discard + defrag=*) to fs/ext4/super.c")
 
 
+def patch_msm_syncobj_timeline(kernel_dir: Path) -> None:
+    p = kernel_dir / "drivers/gpu/drm/msm/msm_drv.c"
+    text = p.read_text(encoding="utf-8")
+    if "DRIVER_SYNCOBJ_TIMELINE" in text:
+        print("[SKIP] DRIVER_SYNCOBJ_TIMELINE already present in drivers/gpu/drm/msm/msm_drv.c")
+        return
+    target = "DRIVER_SYNCOBJ,"
+    repl = "DRIVER_SYNCOBJ |\n\t\t\t\tDRIVER_SYNCOBJ_TIMELINE,"
+    if target not in text:
+        raise SystemExit("[FATAL] Could not locate DRIVER_SYNCOBJ in drivers/gpu/drm/msm/msm_drv.c")
+    text = text.replace(target, repl, 1)
+    p.write_text(text, encoding="utf-8")
+    print("[PASS] Enabled DRIVER_SYNCOBJ_TIMELINE in drivers/gpu/drm/msm/msm_drv.c")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--kernel-dir", type=Path, required=True)
     args = ap.parse_args()
     patch_ext4_super(args.kernel_dir)
+    patch_msm_syncobj_timeline(args.kernel_dir)
 
 
 if __name__ == "__main__":

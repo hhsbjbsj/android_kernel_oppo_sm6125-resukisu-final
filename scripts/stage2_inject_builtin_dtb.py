@@ -83,7 +83,7 @@ static int __init pchm30_stage2_watchdog_init(void)
 \tschedule_delayed_work(&pchm30_reboot_work, msecs_to_jiffies(auto_reboot_sec * 1000U));
 \treturn 0;
 }
-late_initcall(pchm30_stage2_watchdog_init);
+arch_initcall(pchm30_stage2_watchdog_init);
 """
 
 HELPER_BLOCK = """\
@@ -1282,24 +1282,47 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             dpu_enc_c.write_text(de_text, encoding="utf-8")
             print("[PASS] Patched drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c (fixed recursive enc_lock wake deadlock)")
 
-    # 8. Linux 6.18 Upstream Regression Fix: dsi_phy_driver_probe() switched from msm_clk_get("iface")
-    #    to pm_clk_add(dev, "iface"). pm_clk_add() calls pm_clk_acquire() which silently swallows
-    #    -EPROBE_DEFER (sets PCE_STATUS_ERROR and returns 0!) whenever 5e94400.phy probes before dispcc.
-    #    As a result DISP_CC_MDSS_AHB_CLK ("iface") is NEVER enabled on 5e94400.phy, breaking DSI 14nm
-    #    PLL locking, disp_cc_mdss_pclk0_clk_src RCG updates, DCS writes (-110), and all DPU VBlanks!
-    #    Acquire "iface" via clk_get() first so -EPROBE_DEFER propagates cleanly, pass via pm_clk_add_clk(),
-    #    and hold runtime PM active during pll_init() + of_clk_add_hw_provider() (matching 6.12).
+    # 8. Linux 6.18 Upstream Regression Fix: dsi_phy_driver_probe() switched from explicit
+    #    msm_clk_get("iface") + dsi_phy_enable_resource()/disable_resource() to pm_clk_add("iface") +
+    #    dsi_phy_pm_ops (pm_clk_suspend/resume). On SM6125, pm_clk_add() silently swallows -EPROBE_DEFER
+    #    so DISP_CC_MDSS_AHB_CLK is never enabled (breaking 14nm DSI PLL + pclk0 RCG + DCS writes),
+    #    while pm_clk_resume() under genpd/CCF deadlocks probe. Restore the proven 6.12
+    #    phy->ahb_clk + dsi_phy_enable_resource()/dsi_phy_disable_resource() flow cleanly!
+    dsi_phy_h = kernel_dir / "drivers/gpu/drm/msm/dsi/phy/dsi_phy.h"
     dsi_phy_c = kernel_dir / "drivers/gpu/drm/msm/dsi/phy/dsi_phy.c"
-    if dsi_phy_c.is_file():
+    if dsi_phy_h.is_file() and dsi_phy_c.is_file():
+        dph_text = dsi_phy_h.read_text(encoding="utf-8")
         dp_text = dsi_phy_c.read_text(encoding="utf-8")
-        if "pchm30_dsi_phy_iface_defer" not in dp_text and 'pm_clk_add(dev, "iface")' in dp_text:
+        if "pchm30_dsi_phy_612_res" not in dp_text and 'pm_clk_add(dev, "iface")' in dp_text:
+            if "struct clk *ahb_clk;" not in dph_text:
+                anchor_h = "\tstruct regulator_bulk_data *supplies;\n"
+                if anchor_h not in dph_text:
+                    raise SystemExit("[FATAL] Could not locate supplies in dsi_phy.h")
+                dph_text = dph_text.replace(
+                    anchor_h,
+                    anchor_h + "\tstruct clk *ahb_clk;\n",
+                    1,
+                )
+                dsi_phy_h.write_text(dph_text, encoding="utf-8")
+
             if "#include <linux/clk.h>" not in dp_text:
                 dp_text = dp_text.replace(
                     "#include <linux/clk-provider.h>\n",
                     "#include <linux/clk.h>\n#include <linux/clk-provider.h>\n",
                     1,
                 )
-            old_phy = (
+
+            old_probe_pm = (
+                '\tplatform_set_drvdata(pdev, phy);\n'
+                '\n'
+                '\tret = devm_pm_runtime_enable(dev);\n'
+                '\tif (ret)\n'
+                '\t\treturn ret;\n'
+                '\n'
+                '\tret = devm_pm_clk_create(dev);\n'
+                '\tif (ret)\n'
+                '\t\treturn ret;\n'
+                '\n'
                 '\tret = pm_clk_add(dev, "iface");\n'
                 '\tif (ret < 0)\n'
                 '\t\treturn dev_err_probe(dev, ret, "Unable to get iface clk\\n");\n'
@@ -1316,28 +1339,46 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                 '\tif (ret)\n'
                 '\t\treturn dev_err_probe(dev, ret,\n'
                 '\t\t\t\t     "Failed to register clk provider\\n");\n'
-            )
-            new_phy = (
-                '\t/* pchm30_dsi_phy_iface_defer: propagate -EPROBE_DEFER from clk_get("iface") instead of swallowing via pm_clk_add() */\n'
-                '\t{\n'
-                '\t\tstruct clk *iface_clk = clk_get(dev, "iface");\n'
                 '\n'
-                '\t\tif (IS_ERR(iface_clk))\n'
-                '\t\t\treturn dev_err_probe(dev, PTR_ERR(iface_clk), "Unable to get iface clk\\n");\n'
-                '\t\tret = pm_clk_add_clk(dev, iface_clk);\n'
-                '\t\tif (ret < 0) {\n'
-                '\t\t\tclk_put(iface_clk);\n'
-                '\t\t\treturn dev_err_probe(dev, ret, "Unable to add iface clk\\n");\n'
-                '\t\t}\n'
-                '\t}\n'
+                '\treturn 0;\n'
+                '}\n'
+                '\n'
+                'static const struct dev_pm_ops dsi_phy_pm_ops = {\n'
+                '\tSET_RUNTIME_PM_OPS(pm_clk_suspend, pm_clk_resume, NULL)\n'
+                '};\n'
+                '\n'
+                'static struct platform_driver dsi_phy_platform_driver = {\n'
+                '\t.probe      = dsi_phy_driver_probe,\n'
+                '\t.driver     = {\n'
+                '\t\t.name   = "msm_dsi_phy",\n'
+                '\t\t.of_match_table = dsi_phy_dt_match,\n'
+                '\t\t.pm = &dsi_phy_pm_ops,\n'
+                '\t},\n'
+                '};\n'
+            )
+            new_probe_pm = (
+                '\t/* pchm30_dsi_phy_612_res: restore proven 6.12 explicit ahb_clk + runtime PM flow */\n'
+                '\tphy->ahb_clk = msm_clk_get(pdev, "iface");\n'
+                '\tif (IS_ERR(phy->ahb_clk))\n'
+                '\t\treturn dev_err_probe(dev, PTR_ERR(phy->ahb_clk), "Unable to get ahb clk\\n");\n'
+                '\n'
+                '\tret = devm_pm_runtime_enable(dev);\n'
+                '\tif (ret)\n'
+                '\t\treturn ret;\n'
                 '\n'
                 '\tret = pm_runtime_resume_and_get(dev);\n'
                 '\tif (ret)\n'
-                '\t\treturn dev_err_probe(dev, ret, "Unable to resume DSI PHY for PLL init\\n");\n'
+                '\t\treturn ret;\n'
+                '\tret = clk_prepare_enable(phy->ahb_clk);\n'
+                '\tif (ret) {\n'
+                '\t\tpm_runtime_put_sync(dev);\n'
+                '\t\treturn ret;\n'
+                '\t}\n'
                 '\n'
                 '\tif (phy->cfg->ops.pll_init) {\n'
                 '\t\tret = phy->cfg->ops.pll_init(phy);\n'
                 '\t\tif (ret) {\n'
+                '\t\t\tclk_disable_unprepare(phy->ahb_clk);\n'
                 '\t\t\tpm_runtime_put(dev);\n'
                 '\t\t\treturn dev_err_probe(dev, ret,\n'
                 '\t\t\t\t\t     "PLL init failed; need separate clk driver\\n");\n'
@@ -1346,16 +1387,82 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
                 '\n'
                 '\tret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get,\n'
                 '\t\t\t\t     phy->provided_clocks);\n'
+                '\tclk_disable_unprepare(phy->ahb_clk);\n'
                 '\tpm_runtime_put(dev);\n'
                 '\tif (ret)\n'
                 '\t\treturn dev_err_probe(dev, ret,\n'
                 '\t\t\t\t     "Failed to register clk provider\\n");\n'
+                '\n'
+                '\tplatform_set_drvdata(pdev, phy);\n'
+                '\treturn 0;\n'
+                '}\n'
+                '\n'
+                'static struct platform_driver dsi_phy_platform_driver = {\n'
+                '\t.probe      = dsi_phy_driver_probe,\n'
+                '\t.driver     = {\n'
+                '\t\t.name   = "msm_dsi_phy",\n'
+                '\t\t.of_match_table = dsi_phy_dt_match,\n'
+                '\t},\n'
+                '};\n'
             )
-            if old_phy not in dp_text:
-                raise SystemExit("[FATAL] Could not locate pm_clk_add(dev, \"iface\") block in drivers/gpu/drm/msm/dsi/phy/dsi_phy.c")
-            dp_text = dp_text.replace(old_phy, new_phy, 1)
+            if old_probe_pm not in dp_text:
+                raise SystemExit("[FATAL] Could not locate dsi_phy_driver_probe pm_clk block in dsi_phy.c")
+            dp_text = dp_text.replace(old_probe_pm, new_probe_pm, 1)
+
+            old_en = (
+                '\tret = pm_runtime_resume_and_get(dev);\n'
+                '\tif (ret) {\n'
+                '\t\tDRM_DEV_ERROR(dev, "%s: resume failed, %d\\n",\n'
+                '\t\t\t__func__, ret);\n'
+                '\t\tgoto res_en_fail;\n'
+                '\t}\n'
+            )
+            new_en = (
+                '\tret = pm_runtime_resume_and_get(dev);\n'
+                '\tif (ret) {\n'
+                '\t\tDRM_DEV_ERROR(dev, "%s: resume failed, %d\\n",\n'
+                '\t\t\t__func__, ret);\n'
+                '\t\tgoto res_en_fail;\n'
+                '\t}\n'
+                '\tret = clk_prepare_enable(phy->ahb_clk);\n'
+                '\tif (ret) {\n'
+                '\t\tDRM_DEV_ERROR(dev, "%s: ahb clk enable failed, %d\\n", __func__, ret);\n'
+                '\t\tpm_runtime_put_sync(dev);\n'
+                '\t\tgoto res_en_fail;\n'
+                '\t}\n'
+            )
+            if old_en not in dp_text:
+                raise SystemExit("[FATAL] Could not locate msm_dsi_phy_enable resume block in dsi_phy.c")
+            dp_text = dp_text.replace(old_en, new_en, 1)
+
+            old_en_err = (
+                'reg_en_fail:\n'
+                '\tpm_runtime_put(dev);\n'
+            )
+            new_en_err = (
+                'reg_en_fail:\n'
+                '\tclk_disable_unprepare(phy->ahb_clk);\n'
+                '\tpm_runtime_put(dev);\n'
+            )
+            if old_en_err not in dp_text:
+                raise SystemExit("[FATAL] Could not locate reg_en_fail in dsi_phy.c")
+            dp_text = dp_text.replace(old_en_err, new_en_err, 1)
+
+            old_dis = (
+                '\tregulator_bulk_disable(phy->cfg->num_regulators, phy->supplies);\n'
+                '\tpm_runtime_put(&phy->pdev->dev);\n'
+            )
+            new_dis = (
+                '\tregulator_bulk_disable(phy->cfg->num_regulators, phy->supplies);\n'
+                '\tclk_disable_unprepare(phy->ahb_clk);\n'
+                '\tpm_runtime_put(&phy->pdev->dev);\n'
+            )
+            if old_dis not in dp_text:
+                raise SystemExit("[FATAL] Could not locate msm_dsi_phy_disable put in dsi_phy.c")
+            dp_text = dp_text.replace(old_dis, new_dis, 1)
+
             dsi_phy_c.write_text(dp_text, encoding="utf-8")
-            print("[PASS] Patched drivers/gpu/drm/msm/dsi/phy/dsi_phy.c (fixed 6.18 pm_clk_add -EPROBE_DEFER swallow + PLL init RPM)")
+            print("[PASS] Patched drivers/gpu/drm/msm/dsi/phy/dsi_phy.{h,c} (restored proven 6.12 explicit ahb_clk + RPM flow)")
 
 
 def main() -> None:

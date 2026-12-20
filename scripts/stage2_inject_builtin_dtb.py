@@ -1282,6 +1282,81 @@ def inject(kernel_dir: Path, compiled_dtb: Path) -> None:
             dpu_enc_c.write_text(de_text, encoding="utf-8")
             print("[PASS] Patched drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c (fixed recursive enc_lock wake deadlock)")
 
+    # 8. Linux 6.18 Upstream Regression Fix: dsi_phy_driver_probe() switched from msm_clk_get("iface")
+    #    to pm_clk_add(dev, "iface"). pm_clk_add() calls pm_clk_acquire() which silently swallows
+    #    -EPROBE_DEFER (sets PCE_STATUS_ERROR and returns 0!) whenever 5e94400.phy probes before dispcc.
+    #    As a result DISP_CC_MDSS_AHB_CLK ("iface") is NEVER enabled on 5e94400.phy, breaking DSI 14nm
+    #    PLL locking, disp_cc_mdss_pclk0_clk_src RCG updates, DCS writes (-110), and all DPU VBlanks!
+    #    Acquire "iface" via clk_get() first so -EPROBE_DEFER propagates cleanly, pass via pm_clk_add_clk(),
+    #    and hold runtime PM active during pll_init() + of_clk_add_hw_provider() (matching 6.12).
+    dsi_phy_c = kernel_dir / "drivers/gpu/drm/msm/dsi/phy/dsi_phy.c"
+    if dsi_phy_c.is_file():
+        dp_text = dsi_phy_c.read_text(encoding="utf-8")
+        if "pchm30_dsi_phy_iface_defer" not in dp_text and 'pm_clk_add(dev, "iface")' in dp_text:
+            if "#include <linux/clk.h>" not in dp_text:
+                dp_text = dp_text.replace(
+                    "#include <linux/clk-provider.h>\n",
+                    "#include <linux/clk.h>\n#include <linux/clk-provider.h>\n",
+                    1,
+                )
+            old_phy = (
+                '\tret = pm_clk_add(dev, "iface");\n'
+                '\tif (ret < 0)\n'
+                '\t\treturn dev_err_probe(dev, ret, "Unable to get iface clk\\n");\n'
+                '\n'
+                '\tif (phy->cfg->ops.pll_init) {\n'
+                '\t\tret = phy->cfg->ops.pll_init(phy);\n'
+                '\t\tif (ret)\n'
+                '\t\t\treturn dev_err_probe(dev, ret,\n'
+                '\t\t\t\t\t     "PLL init failed; need separate clk driver\\n");\n'
+                '\t}\n'
+                '\n'
+                '\tret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get,\n'
+                '\t\t\t\t     phy->provided_clocks);\n'
+                '\tif (ret)\n'
+                '\t\treturn dev_err_probe(dev, ret,\n'
+                '\t\t\t\t     "Failed to register clk provider\\n");\n'
+            )
+            new_phy = (
+                '\t/* pchm30_dsi_phy_iface_defer: propagate -EPROBE_DEFER from clk_get("iface") instead of swallowing via pm_clk_add() */\n'
+                '\t{\n'
+                '\t\tstruct clk *iface_clk = clk_get(dev, "iface");\n'
+                '\n'
+                '\t\tif (IS_ERR(iface_clk))\n'
+                '\t\t\treturn dev_err_probe(dev, PTR_ERR(iface_clk), "Unable to get iface clk\\n");\n'
+                '\t\tret = pm_clk_add_clk(dev, iface_clk);\n'
+                '\t\tif (ret < 0) {\n'
+                '\t\t\tclk_put(iface_clk);\n'
+                '\t\t\treturn dev_err_probe(dev, ret, "Unable to add iface clk\\n");\n'
+                '\t\t}\n'
+                '\t}\n'
+                '\n'
+                '\tret = pm_runtime_resume_and_get(dev);\n'
+                '\tif (ret)\n'
+                '\t\treturn dev_err_probe(dev, ret, "Unable to resume DSI PHY for PLL init\\n");\n'
+                '\n'
+                '\tif (phy->cfg->ops.pll_init) {\n'
+                '\t\tret = phy->cfg->ops.pll_init(phy);\n'
+                '\t\tif (ret) {\n'
+                '\t\t\tpm_runtime_put(dev);\n'
+                '\t\t\treturn dev_err_probe(dev, ret,\n'
+                '\t\t\t\t\t     "PLL init failed; need separate clk driver\\n");\n'
+                '\t\t}\n'
+                '\t}\n'
+                '\n'
+                '\tret = devm_of_clk_add_hw_provider(dev, of_clk_hw_onecell_get,\n'
+                '\t\t\t\t     phy->provided_clocks);\n'
+                '\tpm_runtime_put(dev);\n'
+                '\tif (ret)\n'
+                '\t\treturn dev_err_probe(dev, ret,\n'
+                '\t\t\t\t     "Failed to register clk provider\\n");\n'
+            )
+            if old_phy not in dp_text:
+                raise SystemExit("[FATAL] Could not locate pm_clk_add(dev, \"iface\") block in drivers/gpu/drm/msm/dsi/phy/dsi_phy.c")
+            dp_text = dp_text.replace(old_phy, new_phy, 1)
+            dsi_phy_c.write_text(dp_text, encoding="utf-8")
+            print("[PASS] Patched drivers/gpu/drm/msm/dsi/phy/dsi_phy.c (fixed 6.18 pm_clk_add -EPROBE_DEFER swallow + PLL init RPM)")
+
 
 def main() -> None:
     ap = argparse.ArgumentParser()

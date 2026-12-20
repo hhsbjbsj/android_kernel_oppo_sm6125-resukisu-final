@@ -149,6 +149,7 @@ jobs:
             drivers/media/platform/qcom/camss/camss.o \
             drivers/media/platform/qcom/camss/camss-csiphy.o \
             drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.o \
+            drivers/gpu/drm/msm/dsi/phy/dsi_phy.o \
             drivers/net/wireless/ath/ath10k/mac.o \
             drivers/clk/qcom/clk-smd-rpm.o \
             drivers/cpufreq/qcom-cpufreq-hw.o \

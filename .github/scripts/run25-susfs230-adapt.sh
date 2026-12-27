@@ -778,7 +778,7 @@ grep -Fq 'susfs_is_priority_uid_filtered' block/ioprio.c
   echo 'kernel_source_tree=untouched_in_git'
   echo 'first_splash_fix=no_gki_vfs_abi + no_gki_susfs_c + ak3_boot_only'
   echo 'susfs_upstream_commit=c51cd8aa'
-  echo 'bakasu_upstream_commit=d5e9e025'
+  echo 'bakasu_upstream_commit=591cb528'
   echo 'priority_uid_filter=enabled'
   echo 'is_statically=bool'
   echo 'bakasu_susfs_compat_unblocked=yes'

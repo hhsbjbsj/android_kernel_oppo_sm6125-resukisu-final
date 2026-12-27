@@ -166,18 +166,26 @@ if root.exists():
         as_path = root / 'manager' / 'apk_sign.c'
     if as_path.exists():
         as_text = as_path.read_text()
-        old_block = 'static apk_sign_key_t apk_sign_keys[] = {\n    { EXPECTED_SIZE_BAKASU, EXPECTED_HASH_BAKASU }, /* Baka-SU/BakaSU */\n#ifdef CONFIG_KSU_MULTI_MANAGER_SUPPORT'
-        new_block = 'static apk_sign_key_t apk_sign_keys[] = {\n    { EXPECTED_SIZE_BAKASU, EXPECTED_HASH_BAKASU }, /* Baka-SU/BakaSU */\n#ifdef EXPECTED_SIZE\n    { EXPECTED_SIZE, EXPECTED_HASH }, // Custom (0x039a)\n#endif\n#ifdef EXPECTED_SIZE_CUSTOM_V1\n    { EXPECTED_SIZE_CUSTOM_V1, EXPECTED_HASH_CUSTOM_V1 }, // Custom (0x38b)\n#endif\n#ifdef CONFIG_KSU_MULTI_MANAGER_SUPPORT'
-        old_resuki_block = 'static apk_sign_key_t apk_sign_keys[] = {\n    { EXPECTED_SIZE_RESUKISU, EXPECTED_HASH_RESUKISU }, /* ReSukiSU/ReSukiSU */\n#ifdef CONFIG_KSU_MULTI_MANAGER_SUPPORT'
-        new_resuki_block = 'static apk_sign_key_t apk_sign_keys[] = {\n    { EXPECTED_SIZE_RESUKISU, EXPECTED_HASH_RESUKISU }, /* ReSukiSU/ReSukiSU */\n#ifdef EXPECTED_SIZE\n    { EXPECTED_SIZE, EXPECTED_HASH }, // Custom (0x039a)\n#endif\n#ifdef EXPECTED_SIZE_CUSTOM_V1\n    { EXPECTED_SIZE_CUSTOM_V1, EXPECTED_HASH_CUSTOM_V1 }, // Custom (0x38b)\n#endif\n#ifdef CONFIG_KSU_MULTI_MANAGER_SUPPORT'
-        if old_block in as_text and '#ifdef EXPECTED_SIZE' not in as_text[:as_text.find(old_block) + 300]:
-            as_text = as_text.replace(old_block, new_block, 1)
+        bakasu_anchor = 'static apk_sign_key_t apk_sign_keys[] = {\n    { EXPECTED_SIZE_BAKASU, EXPECTED_HASH_BAKASU }, /* Baka-SU/BakaSU */\n'
+        resuki_anchor = 'static apk_sign_key_t apk_sign_keys[] = {\n    { EXPECTED_SIZE_RESUKISU, EXPECTED_HASH_RESUKISU }, /* ReSukiSU/ReSukiSU */\n'
+        custom_entries = (
+            '#ifdef EXPECTED_SIZE\n'
+            '    { EXPECTED_SIZE, EXPECTED_HASH }, // Custom (0x039a)\n'
+            '#endif\n'
+            '#ifdef EXPECTED_SIZE_CUSTOM_V1\n'
+            '    { EXPECTED_SIZE_CUSTOM_V1, EXPECTED_HASH_CUSTOM_V1 }, // Custom (0x38b)\n'
+            '#endif\n'
+        )
+        if bakasu_anchor in as_text and 'EXPECTED_SIZE_CUSTOM_V1' not in as_text:
+            as_text = as_text.replace(bakasu_anchor, bakasu_anchor + custom_entries, 1)
             as_path.write_text(as_text)
             print('apk_sign.c: unconditional custom manager matching enabled (BakaSU)', flush=True)
-        elif old_resuki_block in as_text and '#ifdef EXPECTED_SIZE' not in as_text[:as_text.find(old_resuki_block) + 300]:
-            as_text = as_text.replace(old_resuki_block, new_resuki_block, 1)
+        elif resuki_anchor in as_text and 'EXPECTED_SIZE_CUSTOM_V1' not in as_text:
+            as_text = as_text.replace(resuki_anchor, resuki_anchor + custom_entries, 1)
             as_path.write_text(as_text)
             print('apk_sign.c: unconditional custom manager matching enabled (ReSukiSU)', flush=True)
+        elif 'EXPECTED_SIZE_CUSTOM_V1' not in as_text:
+            raise SystemExit('cannot locate apk_sign_keys[] anchor in apk_sign.c')
 
     kb_path = root / 'kernel' / 'Kbuild'
     if not kb_path.exists():

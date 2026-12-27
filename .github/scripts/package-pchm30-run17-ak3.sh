@@ -110,7 +110,8 @@ release_label_only = version_proof.get("release_label_only") == "yes"
 full_stable_backport = version_proof.get("full_4.14.357_backport")
 baseline_commit = os.environ.get("RUN152_WORKFLOW_REF")
 baseline_label = "Run152 " if baseline_commit else ""
-label = f"PCHM30 {baseline_label}BakaSU {bakasu_commit[:8]} SUSFS {susfs_version} boot-only"
+ksu_flavor = os.environ.get("KSU_FLAVOR_NAME", "BakaSU")
+label = f"PCHM30 {baseline_label}{ksu_flavor} {bakasu_commit[:8]} SUSFS {susfs_version} boot-only"
 
 digest = hashlib.sha256()
 with image.open("rb") as image_file:

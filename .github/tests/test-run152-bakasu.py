@@ -120,6 +120,10 @@ class BakaSUIntegrationTests(unittest.TestCase):
         self.assertIn("{ EXPECTED_SIZE_BAKASU, EXPECTED_HASH_BAKASU }", manager)
         self.assertIn("{ EXPECTED_SIZE, EXPECTED_HASH }", manager)
         self.assertIn("{ EXPECTED_SIZE_CUSTOM_V1, EXPECTED_HASH_CUSTOM_V1 }", manager)
+        self.assertIn("{ EXPECTED_SIZE_FINASU, EXPECTED_HASH_FINASU }", manager)
+        sign_hdr = (self.source / "manager/manager_sign.h").read_text()
+        self.assertIn("0x02cc", sign_hdr)
+        self.assertIn("2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458", sign_hdr)
 
     def test_sepolicy_gates_susfs_selinux_hide_hooks(self):
         sepolicy = (self.source / "selinux/sepolicy.c").read_text()

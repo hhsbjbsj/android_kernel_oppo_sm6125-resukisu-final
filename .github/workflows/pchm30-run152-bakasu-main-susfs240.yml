@@ -24,9 +24,9 @@ env:
   A16_FIRST: c2c621b5448adc69e105b1519b93dd637a581da5
   A16_LAST: c74436291044381d4365d91afa0c8f4a574b22b4
   ROOT_SNAPSHOT: b667ba359bf7da11b43c5d6403788d21c19facd7
-  RESUKISU_COMMIT: 591cb52819a0c2fb5f4e3d1cf239eba5a201a842
+  RESUKISU_COMMIT: e2a78aaaa089afe856797f5606aef766834a5ef3
   RUN152_WORKFLOW_REF: f3b4ee6a48a03a67ece3b6699d3e07b4f278dca8
-  SUSFS_240_UPSTREAM: 784ac9e6fd49bb02499b5b60c57ccc9d0c680204
+  SUSFS_240_UPSTREAM: aa6ebdc5fc46559de160561f25f4b0be6e8c465d
   # Legacy variable names are retained by the nested step runners, but all
   # workflow inputs are immutable commit IDs rather than moving branches.
   ROOT_SUCCESS_BRANCH: 8c5504ca40cf4d2eea2ee03900afb59f3597a4c6
@@ -449,7 +449,7 @@ jobs:
               "bakasu_commit": os.environ.get("RESUKISU_COMMIT", "auto"),
               "susfs_version": "v2.4.0-pchm30",
               "susfs_upstream_commit": os.environ["SUSFS_240_UPSTREAM"],
-              "susfs_port_scope": ["priority UID package lookup", "sus_path UID filter", "open redirect retry lifetime", "mount lookup fast path"],
+              "susfs_port_scope": ["priority UID package lookup", "sus_path UID filter", "sus_path isolated process fix (b41077f9)", "sus_path root-allowed visibility (aa6ebdc5)", "open redirect retry lifetime", "mount lookup fast path"],
               "runtime_fixes": ["nullable RCU bitmap retirement", "fresh file for redirect retry", "fsnotify mark ownership", "freezer child inheritance"],
               "ported_from_nabu": ["binder TF_UPDATE_TXN strict match", "adreno a6xx CCU flush-before-invalidate", "PELT 16ms + low-latency CFS tuning", "cpu-boost DRM wake boost", "mm watermark_scale_factor=150 extra_free_kbytes=24576", "adreno 60Hz-balanced devfreq", "EROFS filesystem (xattr+ACL+SELinux+LZ4+pcpu_kthread_hipri) + LZ4 1.9.x decompressor", "AOSP FUSE Passthrough + CONFIG_ZRAM_WRITEBACK=y"],
               "preinit_status": "disabled_missing_legacy_exec_hooks",
@@ -466,7 +466,7 @@ jobs:
               "image_sha256": sha256(stage_dir / 'Image'),
               "config_sha256": sha256(stage_dir / 'kernel.config'),
               "runtime_fix_patch_sha256": sha256(Path(os.environ['GITHUB_WORKSPACE']) / 'run152-susfs-runtime-fixes.patch'),
-              "manager_dual_signatures": ["0x039a", "0x38b"],
+              "manager_dual_signatures": ["0x039a", "0x38b", "0x02cc"],
               "kpm_status": "disabled",
               "capabilities": {
                   "K00_SOURCE_MANIFEST": True,

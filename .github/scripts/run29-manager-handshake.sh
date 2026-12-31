@@ -152,6 +152,12 @@ if root.exists():
                 '#ifndef EXPECTED_HASH_CUSTOM_V1\n'
                 '#define EXPECTED_HASH_CUSTOM_V1 "aaf4f7590df8e55068503e29c58f7e9d5699f0c72bd31a7561cc36c0d044af11"\n'
                 '#endif\n'
+                '#ifndef EXPECTED_SIZE_FINASU\n'
+                '#define EXPECTED_SIZE_FINASU 0x02cc\n'
+                '#endif\n'
+                '#ifndef EXPECTED_HASH_FINASU\n'
+                '#define EXPECTED_HASH_FINASU "2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458"\n'
+                '#endif\n'
             )
             guard = '#endif /* MANAGER_SIGN_H */'
             if guard in ms:
@@ -174,6 +180,9 @@ if root.exists():
             '#endif\n'
             '#ifdef EXPECTED_SIZE_CUSTOM_V1\n'
             '    { EXPECTED_SIZE_CUSTOM_V1, EXPECTED_HASH_CUSTOM_V1 }, // Custom (0x38b)\n'
+            '#endif\n'
+            '#ifdef EXPECTED_SIZE_FINASU\n'
+            '    { EXPECTED_SIZE_FINASU, EXPECTED_HASH_FINASU }, // FinaSU (LyraVoid/FinaSU, 0x02cc)\n'
             '#endif\n'
         )
         if bakasu_anchor in as_text and 'EXPECTED_SIZE_CUSTOM_V1' not in as_text:
@@ -226,6 +235,8 @@ fi
   echo 'prctl_not_required=latest_manager_uses_reboot_fd'
   echo 'custom_manager_size=0x039a'
   echo 'custom_manager_hash=366aa724f4ed84d589fb47077cee4dc6aac45c37c4a50a6e1eaed4446bb3bc03'
+  echo 'finasu_manager_size=0x02cc'
+  echo 'finasu_manager_hash=2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458'
   if [[ -f "$GITHUB_WORKSPACE/run29-notes.txt" ]]; then cat "$GITHUB_WORKSPACE/run29-notes.txt"; fi
   if [[ -n "${OUT_DIR:-}" && -f "$OUT_DIR/.config" ]]; then
     grep -E '^CONFIG_KSU(_MANUAL_HOOK|_SUSFS|_TRACEPOINT_HOOK|_KPROBES_HOOK)?=' "$OUT_DIR/.config" || true

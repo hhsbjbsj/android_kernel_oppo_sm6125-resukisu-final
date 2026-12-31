@@ -145,7 +145,7 @@ index 41e849f..d65290c 100644
  #include <linux/susfs.h>
  #include "fuse/fuse_i.h"
  #include "mount.h"
-@@ -226,69 +227,402 @@ static void susfs_run_sus_path_loop(void) {
+@@ -226,69 +227,409 @@ static void susfs_run_sus_path_loop(void) {
  	revert_creds(saved);
  }
  
@@ -167,9 +167,16 @@ index 41e849f..d65290c 100644
  	struct fuse_inode *fi = NULL;
 -	if (!susfs_is_current_proc_umounted_app()) {
 +
++	// Make sure we target for user apps only.
 +	if (uid < 10000) {
  		return false;
  	}
++
++#ifdef CONFIG_SECCOMP
++	// Make sure root allowed apps can always see the sus paths (upstream aa6ebdc5).
++	if (!current->seccomp.mode)
++		return false;
++#endif
 +
  	if (!inode->i_mapping) {
  		SUSFS_LOGE("inode->i_mapping is NULL\n");
@@ -558,7 +565,7 @@ index 41e849f..d65290c 100644
 +	struct susfs_sus_path_uid_filter_bitmap *bitmap;
 +
 +	if (uid >= 90000)
-+		return true;
++		return false;
 +
 +	if (uid < SUSFS_UID_FILTER_MIN_UID ||
 +		uid > SUSFS_UID_FILTER_MAX_UID)

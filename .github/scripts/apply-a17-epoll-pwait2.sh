@@ -907,4 +907,26 @@ if "BPF_FUNC_get_current_pid_tgid" not in cs:
     cs = cs.replace(old_sa_ret, new_sa_ret, 1)
     p_cg.write_text(cs, encoding="utf-8")
     print("[PASS] Exposed get_current_pid_tgid/comm/ringbuf & bit0 bind return in kernel/bpf/cgroup.c")
+
+# 15. Fix Linux 4.14 sk_clone_lock() sk_bpf_storage UAF / RCU-stall deadlock on Android 17!
+# Android 17 netd BPF attaches sk_bpf_storage on sockets (map_netd_sk_storage); sk_clone_lock()
+# copies the parent struct sock via sock_copy() without clearing newsk->sk_bpf_storage, causing
+# double-free -> _raw_spin_lock_bh() infinite spinlock -> watchdog hard reset when sockets close.
+p_sock = Path("net/core/sock.c")
+if p_sock.is_file():
+    sc = p_sock.read_text(encoding="utf-8")
+    if "RCU_INIT_POINTER(newsk->sk_bpf_storage, NULL);" not in sc:
+        old_clone = """	newsk = sk_prot_alloc(sk->sk_prot, priority, sk->sk_family);
+	if (newsk != NULL) {
+		struct sk_filter *filter;
+
+		sock_copy(newsk, sk);"""
+        new_clone = old_clone + """
+#ifdef CONFIG_BPF_SYSCALL
+		RCU_INIT_POINTER(newsk->sk_bpf_storage, NULL);
+#endif"""
+        assert old_clone in sc, "[FATAL] Cannot locate sock_copy(newsk, sk) in net/core/sock.c sk_clone_lock()"
+        sc = sc.replace(old_clone, new_clone, 1)
+        p_sock.write_text(sc, encoding="utf-8")
+        print("[PASS] Fixed sk_clone_lock() sk_bpf_storage UAF in net/core/sock.c")
 PY

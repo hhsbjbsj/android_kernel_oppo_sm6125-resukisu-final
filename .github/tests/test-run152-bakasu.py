@@ -135,6 +135,15 @@ class BakaSUIntegrationTests(unittest.TestCase):
             self.assertNotIn("#ifdef CONFIG_KSU_SUSFS\nextern int susfs_add_sus_avd_allowed_by_type", sepolicy)
 
 
+    def test_userdebug_adb_root_sucompat_and_flag_cleanup(self):
+        allowlist = (self.source / "policy/allowlist.c").read_text()
+        self.assertIn("is_legacy_su_domain(current_cred())", allowlist)
+        selinux_c = (self.source / "selinux/selinux.c").read_text()
+        self.assertIn("bool is_legacy_su_domain(const struct cred *cred)", selinux_c)
+        sucompat = (self.source / "feature/sucompat.c").read_text()
+        self.assertIn("clear_thread_flag(TIF_PROC_IN_KSU_EXECVE);", sucompat)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel-dir", type=Path, required=True)

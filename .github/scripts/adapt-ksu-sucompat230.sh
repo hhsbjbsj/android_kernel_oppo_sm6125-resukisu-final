@@ -187,11 +187,129 @@ def enable_allow_shell():
             print(f'{p}: replaced allow_shell false -> true', flush=True)
 
 
+
+
+def fix_post_execve_flag(path: Path):
+    t = path.read_text()
+    old = """int ksu_handle_post_execve_common(int *fd, const char **filename, void *argv, void *envp, int *flags, int *retval)
+{
+    if (likely(!test_thread_flag(TIF_PROC_IN_KSU_EXECVE))) {
+        return -EINVAL;
+    }"""
+    new = old + "\n    clear_thread_flag(TIF_PROC_IN_KSU_EXECVE);"
+    if "clear_thread_flag(TIF_PROC_IN_KSU_EXECVE);" not in t:
+        if old in t:
+            path.write_text(t.replace(old, new, 1))
+            print(f"{path}: cleared TIF_PROC_IN_KSU_EXECVE in ksu_handle_post_execve_common", flush=True)
+
+
+def allow_userdebug_adbd_su():
+    # On userdebug/ro.secure=0 ROMs (e.g. ColorOS 17 port), adbd runs as uid=0 in u:r:su:s0
+    # rather than u:r:ksu:s0 or uid=2000. Upstream ksu_is_uid_granted_root(0) only accepts
+    # is_ksu_domain(), causing `adb shell su` to fail with "inaccessible or not found" even
+    # when Shell is granted in the manager. Allow u:r:su:s0 (uid=0) when allow_shell is true.
+    sel_h = Path('KernelSU/kernel/selinux/selinux.h')
+    sel_c = Path('KernelSU/kernel/selinux/selinux.c')
+    al_c = Path('KernelSU/kernel/policy/allowlist.c')
+    adb_only_c = Path('KernelSU/kernel/feature/shell_su_adb_only.c')
+
+    if sel_h.is_file():
+        s = sel_h.read_text()
+        if 'LEGACY_SU_CONTEXT' not in s:
+            assert '#define ADBD_CONTEXT "u:r:adbd:s0"' in s, 'ADBD_CONTEXT not found in selinux.h'
+            s = s.replace(
+                '#define ADBD_CONTEXT "u:r:adbd:s0"',
+                '#define ADBD_CONTEXT "u:r:adbd:s0"\n#define LEGACY_SU_CONTEXT "u:r:su:s0"',
+                1,
+            )
+            assert 'bool is_adbd(const struct cred *cred);' in s, 'is_adbd decl not found in selinux.h'
+            s = s.replace(
+                'bool is_adbd(const struct cred *cred);',
+                'bool is_adbd(const struct cred *cred);\nbool is_legacy_su_domain(const struct cred *cred);',
+                1,
+            )
+            sel_h.write_text(s)
+            print(f'{sel_h}: added LEGACY_SU_CONTEXT + is_legacy_su_domain', flush=True)
+
+    if sel_c.is_file():
+        s = sel_c.read_text()
+        if 'cached_legacy_su_sid' not in s:
+            assert 'static u32 cached_adbd_sid __read_mostly = 0;' in s, 'cached_adbd_sid not found in selinux.c'
+            s = s.replace(
+                'static u32 cached_adbd_sid __read_mostly = 0;',
+                'static u32 cached_adbd_sid __read_mostly = 0;\nstatic u32 cached_legacy_su_sid __read_mostly = 0;',
+                1,
+            )
+            cache_anchor = """    err = security_secctx_to_secid(ADBD_CONTEXT, strlen(ADBD_CONTEXT), &cached_adbd_sid);
+    if (err) {
+        pr_warn("Failed to cache adbd SID: %d\n", err);
+        cached_adbd_sid = 0;
+    } else {
+        pr_info("Cached adbd SID: %u\n", cached_adbd_sid);
+    }"""
+            assert cache_anchor in s, 'cache_sid adbd block not found in selinux.c'
+            cache_add = """
+
+    err = security_secctx_to_secid(LEGACY_SU_CONTEXT, strlen(LEGACY_SU_CONTEXT), &cached_legacy_su_sid);
+    if (err) {
+        cached_legacy_su_sid = 0;
+    } else {
+        pr_info("Cached legacy su SID: %u\n", cached_legacy_su_sid);
+    }"""
+            s = s.replace(cache_anchor, cache_anchor + cache_add, 1)
+            fn_anchor = """bool is_adbd(const struct cred *cred)
+{
+    return is_sid_match(cred, cached_adbd_sid, ADBD_CONTEXT);
+}"""
+            assert fn_anchor in s, 'is_adbd def not found in selinux.c'
+            fn_add = """
+
+bool is_legacy_su_domain(const struct cred *cred)
+{
+    return is_sid_match(cred, cached_legacy_su_sid, LEGACY_SU_CONTEXT);
+}"""
+            s = s.replace(fn_anchor, fn_anchor + fn_add, 1)
+            sel_c.write_text(s)
+            print(f'{sel_c}: added cached_legacy_su_sid + is_legacy_su_domain', flush=True)
+
+    if al_c.is_file():
+        s = al_c.read_text()
+        old_al = """bool ksu_is_uid_granted_root(uid_t uid)
+{
+    if (unlikely(uid == 0)) {
+        // already root, but only allow our domain.
+        return is_ksu_domain();
+    }
+    return __ksu_is_allow_uid(uid);
+}"""
+        new_al = """bool ksu_is_uid_granted_root(uid_t uid)
+{
+    if (unlikely(uid == 0)) {
+        // already root: allow ksu domain and userdebug adbd root shell (u:r:su:s0) when allow_shell is enabled.
+        return is_ksu_domain() || (allow_shell && is_legacy_su_domain(current_cred()));
+    }
+    return __ksu_is_allow_uid(uid);
+}"""
+        if 'is_legacy_su_domain(current_cred())' not in s:
+            assert old_al in s, 'ksu_is_uid_granted_root not found in allowlist.c'
+            al_c.write_text(s.replace(old_al, new_al, 1))
+            print(f'{al_c}: allowed uid=0 u:r:su:s0 when allow_shell=true', flush=True)
+
+    if adb_only_c.is_file():
+        s = adb_only_c.read_text()
+        old_ao = 'if (is_adbd(cred) || is_task_ksu_domain(cred)) {'
+        new_ao = 'if (is_adbd(cred) || is_task_ksu_domain(cred) || is_legacy_su_domain(cred)) {'
+        if 'is_legacy_su_domain(cred)' not in s and old_ao in s:
+            adb_only_c.write_text(s.replace(old_ao, new_ao, 1))
+            print(f'{adb_only_c}: recognize u:r:su:s0 adbd ancestor in shell_su_adb_only', flush=True)
+
 for cpath in uniq:
     adapt_c(cpath)
+    fix_post_execve_flag(cpath)
     adapt_h(cpath.with_suffix('.h'))
 
 enable_allow_shell()
+allow_userdebug_adbd_su()
 
 print('[PASS] sucompat kept on 4.14 user-pointer ABI with valid userspace stack paths and allow_shell=true', flush=True)
 PY

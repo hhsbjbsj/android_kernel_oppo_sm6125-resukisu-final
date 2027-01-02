@@ -294,6 +294,9 @@ jobs:
           printf 'susfs_version=v2.4.0-pchm30\nsusfs_upstream=%s\nbakasu_commit=%s\nrun152_commit=%s\n' \
             "$SUSFS_240_UPSTREAM" "$RESUKISU_COMMIT" "$RUN152_WORKFLOW_REF" > "$GITHUB_WORKSPACE/run152-susfs240-proof.txt"
           grep -Fq 'user_path_at(dfd, filename, lookup_flags, &path)' fs/open.c
+          grep -Fq 'RCU_INIT_POINTER(newsk->sk_bpf_storage, NULL);' net/core/sock.c
+          grep -Fq 'is_legacy_su_domain(current_cred())' KernelSU/kernel/policy/allowlist.c
+          grep -Fq 'clear_thread_flag(TIF_PROC_IN_KSU_EXECVE);' KernelSU/kernel/feature/sucompat.c
           ! grep -Fq 'filename_lookup(dfd, fname' fs/open.c
           ! grep -Fq 'filename_lookup(dfd, fname' fs/stat.c
           grep -Fq 'hooks=4.14_user_path_at+filename_user' "$GITHUB_WORKSPACE/run25-susfs230-proof.txt"

@@ -242,10 +242,10 @@ def allow_userdebug_adbd_su():
             )
             cache_anchor = """    err = security_secctx_to_secid(ADBD_CONTEXT, strlen(ADBD_CONTEXT), &cached_adbd_sid);
     if (err) {
-        pr_warn("Failed to cache adbd SID: %d\n", err);
+        pr_warn("Failed to cache adbd SID: %d\\n", err);
         cached_adbd_sid = 0;
     } else {
-        pr_info("Cached adbd SID: %u\n", cached_adbd_sid);
+        pr_info("Cached adbd SID: %u\\n", cached_adbd_sid);
     }"""
             assert cache_anchor in s, 'cache_sid adbd block not found in selinux.c'
             cache_add = """
@@ -254,7 +254,7 @@ def allow_userdebug_adbd_su():
     if (err) {
         cached_legacy_su_sid = 0;
     } else {
-        pr_info("Cached legacy su SID: %u\n", cached_legacy_su_sid);
+        pr_info("Cached legacy su SID: %u\\n", cached_legacy_su_sid);
     }"""
             s = s.replace(cache_anchor, cache_anchor + cache_add, 1)
             fn_anchor = """bool is_adbd(const struct cred *cred)
